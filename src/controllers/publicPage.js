@@ -2,6 +2,7 @@ import CollectionService from '../bll/services/CollectionService.js';
 import ExhibitionService from '../bll/services/ExhibitionService.js';
 import PortfolioService from '../bll/services/PortfolioService.js';
 import { icons } from '../bll/utils/svgIcons.js';
+import { jsonForScript } from '../bll/utils/publicSafe.js';
 
 function stripHtml(html) {
     if (!html) return '';
@@ -60,7 +61,9 @@ function formatPrice(price, workCurrency, collection) {
     let value = num;
     let currency = workCurrency || 'RUB';
 
-    if (collection?.displayCurrency) {
+    // Работа уже в валюте показа — курс к ней не применяется (иначе цена
+    // в долларах умножалась бы ещё раз на курс рубля к доллару)
+    if (collection?.displayCurrency && currency !== collection.displayCurrency) {
         const rate = Number(collection.currencyRate) > 0 ? Number(collection.currencyRate) : 1;
         const rounding = Number(collection.currencyRounding) > 0 ? Number(collection.currencyRounding) : 1;
         value = roundToStep(num * rate, rounding);
@@ -177,6 +180,7 @@ export default class PublicPageController {
                 isFieldVisible: (key) => isFieldVisible(collection.visibleFields, key),
                 formatPrice: (price, workCurrency) => formatPrice(price, workCurrency, collection),
                 statusPillStyle,
+                jsonForScript,
             });
         } catch (error) {
             request.log.error(error);
@@ -236,6 +240,7 @@ export default class PublicPageController {
                 isFieldVisible: (key) => isFieldVisible(exhibition.visibleFields, key),
                 formatPrice: (price, workCurrency) => formatPrice(price, workCurrency, exhibition),
                 statusPillStyle,
+                jsonForScript,
             });
         } catch (error) {
             request.log.error(error);

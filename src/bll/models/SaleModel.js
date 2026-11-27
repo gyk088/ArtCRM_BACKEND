@@ -32,6 +32,11 @@ export default class SaleModel extends PgObject {
       artist_paid: { default: false },
       artist_paid_at: {},
       artist_paid_by: {},
+      // статус работы до продажи и статус, поставленный при продаже (см. step 51)
+      prev_status: {},
+      // сколько экземпляров продано (тираж); у уникальной работы — 1
+      quantity: { default: 1 },
+      auto_status: {},
       ctime: {
         default: new Date()
       },
@@ -50,8 +55,9 @@ export default class SaleModel extends PgObject {
     return rows[0];
   }
 
+  // последняя продажа работы (у тиража их может быть несколько)
   static async getByArtId(artId) {
-    const rows = await SaleModel.select('WHERE art_id = $1 LIMIT 1', [artId]);
+    const rows = await SaleModel.select('WHERE art_id = $1 ORDER BY sale_date DESC, ctime DESC LIMIT 1', [artId]);
     return rows[0];
   }
 }

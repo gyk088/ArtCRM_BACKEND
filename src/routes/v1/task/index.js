@@ -24,6 +24,9 @@ export default async function taskRoutes(fastify) {
     // Задачи
     fastify.post('/', pre, TaskController.createTask)
     fastify.put('/:id', pre, TaskController.updateTask)
+    fastify.get('/:id/attachments', pre, TaskController.attachments)
+    fastify.post('/:id/files', pre, TaskController.attachFile)
+    fastify.delete('/:id/files/:fileId', pre, TaskController.detachFile)
     fastify.put('/:id/move', pre, TaskController.moveTask)
     fastify.delete('/:id', pre, TaskController.deleteTask)
 }

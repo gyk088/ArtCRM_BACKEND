@@ -9,6 +9,22 @@ export default class SaleController {
         }
     }
 
+    static async sellers(request, reply) {
+        try {
+            return await SaleService.sellers(request.user);
+        } catch (error) {
+            reply.code(400).send({ error: error.message });
+        }
+    }
+
+    static async listByArtId(request, reply) {
+        try {
+            return await SaleService.listByArtId(request.params.artId, request.user);
+        } catch (error) {
+            reply.code(404).send({ error: error.message });
+        }
+    }
+
     static async create(request, reply) {
         try {
             return await SaleService.create(request.body || {}, request.user);

@@ -6,6 +6,7 @@ import CollectionFolderModel from '../models/CollectionFolderModel.js';
 import CollectionViewModel from '../models/CollectionViewModel.js';
 import UserModel from '../models/UserModel.js';
 import AuthorizationService from './AuthorizationService.js';
+import { sanitizeHtml, toPublicWork } from '../utils/publicSafe.js';
 
 // Краулеры мессенджеров/соцсетей, которые открывают публичную ссылку для
 // генерации превью (og:image/og:description) — это не реальные посетители,
@@ -126,25 +127,67 @@ export default class CollectionService {
         return CollectionService.getCollectionById(collection.f.id, actorUser);
     }
 
+    // Место чужой ссылки в папках смотрящего (my_collection_place):
+    // Map collection_id -> { folder_id, order_num }
+    static async __getPlaces(userId, collectionIds) {
+        if (!collectionIds.length) return new Map();
+        const rows = (await PgObject.query(
+            'SELECT collection_id, folder_id, order_num FROM my_collection_place WHERE user_id = $1 AND collection_id = ANY($2::uuid[])',
+            [userId, collectionIds]
+        )).rows;
+        return new Map(rows.map(r => [r.collection_id, r]));
+    }
+
+    // Папка и порядок ссылки — для того, кто смотрит: у своей — из самой
+    // ссылки, у чужой — из его раскладки (папки владельца не раскрываем)
+    static __applyPlace(shaped, actorUserId, places) {
+        if (shaped.user_id === actorUserId) return shaped;
+        const place = places.get(shaped.id);
+        return { ...shaped, folder_id: place?.folder_id ?? null, order_num: place?.order_num ?? null };
+    }
+
+    static async __upsertPlace(userId, collectionId, fields) {
+        await PgObject.query(`
+            INSERT INTO my_collection_place (user_id, collection_id, folder_id, order_num)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (user_id, collection_id) DO UPDATE SET
+                folder_id = CASE WHEN $5 THEN EXCLUDED.folder_id ELSE my_collection_place.folder_id END,
+                order_num = CASE WHEN $6 THEN EXCLUDED.order_num ELSE my_collection_place.order_num END
+        `, [userId, collectionId, fields.folder_id ?? null, fields.order_num ?? null,
+            'folder_id' in fields, 'order_num' in fields]);
+    }
+
     // Все ссылки, видимые пользователю: свои + (для Gallery и её Manager'ов)
     // все ссылки галереи — см. AuthorizationService.gallerySharingScope и
-    // CollectionModel.getAllWithAvatar. Чужие ссылки (не свои) всегда
-    // показываются вне папок (folder_id обнуляется) — структура папок
+    // CollectionModel.getAllWithAvatar. Чужие ссылки раскладываются по
+    // СВОИМ папкам смотрящего (my_collection_place) — структура папок
     // владельца ссылки не раскрывается тем, кто смотрит по шарингу.
     static async getAllCollections(actorUser) {
         const scope = AuthorizationService.gallerySharingScope(toPerson(actorUser));
         const collections = await CollectionModel.getAllWithAvatar(actorUser.f.id, scope);
         const statsByCollectionId = await CollectionViewModel.getStatsForCollections(collections.map(c => c.id));
+        const places = await CollectionService.__getPlaces(
+            actorUser.f.id, collections.filter(c => c.user_id !== actorUser.f.id).map(c => c.id)
+        );
         const result = [];
 
         for (const collection of collections) {
             const works = await CollectionWorkModel.getArtIdsByCollectionId(collection.id);
             const viewStats = statsByCollectionId[collection.id] || { total: 0, unique: 0 };
-            const shaped = CollectionService.__toApiShape(collection);
-            if (collection.user_id !== actorUser.f.id) shaped.folder_id = null;
+            const shaped = CollectionService.__applyPlace(CollectionService.__toApiShape(collection), actorUser.f.id, places);
             result.push({ ...shaped, works, viewStats });
         }
 
+        // порядок — как видит смотрящий: без номера сверху, затем по номеру, затем новые
+        const time = (c) => new Date(c.ctime).getTime() || 0;
+        result.sort((a, b) => {
+            const an = a.order_num ?? null;
+            const bn = b.order_num ?? null;
+            if (an === null && bn !== null) return -1;
+            if (an !== null && bn === null) return 1;
+            if (an !== null && bn !== null && an !== bn) return an - bn;
+            return time(b) - time(a);
+        });
         return result;
     }
 
@@ -154,7 +197,9 @@ export default class CollectionService {
 
         const works = await CollectionWorkModel.getArtIdsByCollectionId(id);
         const viewStats = await CollectionViewModel.getStats(id);
-        return { ...CollectionService.__toApiShape(collection), works, viewStats };
+        const places = collection.user_id === actorUser.f.id ? new Map() : await CollectionService.__getPlaces(actorUser.f.id, [id]);
+        const shaped = CollectionService.__applyPlace(CollectionService.__toApiShape(collection), actorUser.f.id, places);
+        return { ...shaped, works, viewStats };
     }
 
     // Фиксирует открытие публичной страницы ссылки — вызывается из
@@ -320,13 +365,21 @@ export default class CollectionService {
             await CollectionService.getFolderById(folderId, user);
         }
 
-        const collection = await CollectionModel.getById(collectionId);
-        if (!collection || collection.f.user_id !== user.f.id) {
-            throw new Error('Collection not found');
+        let collection = null;
+        try {
+            collection = await CollectionModel.getById(collectionId);
+        } catch {
+            // невалидный uuid
         }
+        await CollectionService.__assertCanAccessCollection(user, collection);
 
-        collection.f.folder_id = folderId || null;
-        await collection.save();
+        if (collection.f.user_id === user.f.id) {
+            collection.f.folder_id = folderId || null;
+            await collection.save();
+        } else {
+            // чужая ссылка галереи — кладём в СВОЮ папку, у владельца место не меняется
+            await CollectionService.__upsertPlace(user.f.id, collectionId, { folder_id: folderId || null, order_num: null });
+        }
         return CollectionService.getCollectionById(collectionId, user);
     }
 
@@ -339,18 +392,33 @@ export default class CollectionService {
      * @static
     */
     static async reorderCollections(ids, user) {
+        // свои ссылки — порядок в самой ссылке; чужие (галереи) — в раскладке смотрящего
         const collections = await CollectionModel.getByIdsForUser(ids, user.f.id);
-        if (collections.length !== ids.length) {
-            throw new Error('Some collections not found or access denied');
+        const byId = new Map(collections.map(c => [c.f.id, c]));
+        const foreignIds = ids.filter(id => !byId.has(id));
+        for (const id of foreignIds) {
+            let other = null;
+            try {
+                other = await CollectionModel.getById(id);
+            } catch {
+                // невалидный uuid
+            }
+            try {
+                await CollectionService.__assertCanAccessCollection(user, other);
+            } catch {
+                throw new Error('Some collections not found or access denied');
+            }
         }
 
-        const byId = new Map(collections.map(c => [c.f.id, c]));
         // utime ставим сами: updateMany не вызывает CollectionModel.save()
         const now = new Date();
-        ids.forEach((id, i) => { const c = byId.get(id); c.f.order_num = i; c.f.utime = now; });
-        await CollectionModel.updateMany(collections); // один UPDATE на все
+        ids.forEach((id, i) => { const c = byId.get(id); if (c) { c.f.order_num = i; c.f.utime = now; } });
+        if (collections.length) await CollectionModel.updateMany(collections); // один UPDATE на все
+        for (const id of foreignIds) {
+            await CollectionService.__upsertPlace(user.f.id, id, { order_num: ids.indexOf(id) });
+        }
 
-        return ids.map(id => byId.get(id));
+        return ids.map(id => byId.get(id) || { f: { id, order_num: ids.indexOf(id) } });
     }
 
     /**
@@ -386,6 +454,12 @@ export default class CollectionService {
         // createdBy — внутренняя информация (имя сотрудника), на публичной
         // странице её быть не должно, см. __withAvatarAndCreator.
         const { createdBy, ...shaped } = CollectionService.__toApiShape(collection);
-        return { ...shaped, works };
+        // наружу — только показываемые поля работ, без скрытых владельцем
+        // (цена/локация и т.д.); описание — без скриптов
+        return {
+            ...shaped,
+            description: sanitizeHtml(shaped.description),
+            works: works.map(w => toPublicWork(w, shaped.visibleFields)),
+        };
     }
 }

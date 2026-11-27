@@ -316,8 +316,12 @@ export default class LinkService {
         // Копируем ссылки
         const copyResult = await this.copyLinksFromArtToArt(sourceArtId, targetArtId, userId);
 
-        // Удаляем ссылки с исходного объекта
-        await ArtLinkModel.removeAllLinksFromArt(sourceArtId);
+        // Убираем с исходного объекта только те ссылки, что теперь точно есть
+        // у целевого (если копирование какой-то упало — она останется на месте)
+        const onTarget = new Set(await ArtLinkModel.getLinkIdsByArtId(targetArtId));
+        for (const linkId of await ArtLinkModel.getLinkIdsByArtId(sourceArtId)) {
+            if (onTarget.has(linkId)) await ArtLinkModel.removeLinkFromArt(sourceArtId, linkId);
+        }
         
         return {
             success: true,
@@ -327,9 +331,22 @@ export default class LinkService {
     }
     
     static async validateLinkUrl(linkUrl) {
-        // Простая валидация URL
-        const urlPattern = /^(https?:\/\/)?([\da-z\.-]+)\.([a-z\.]{2,6})([\/\w \.-]*)*\/?$/;
-        return urlPattern.test(linkUrl);
+        // Разбор через URL вместо регулярки: старая на длинной строке
+        // считала минутами и вешала весь сервер, а ещё отбрасывала
+        // нормальные адреса (?id=1, кириллические домены, длинные зоны)
+        if (typeof linkUrl !== 'string') return false;
+        const raw = linkUrl.trim();
+        if (!raw || raw.length > 2048 || /\s/.test(raw)) return false;
+        const withProtocol = /^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`;
+        let url;
+        try {
+            url = new URL(withProtocol);
+        } catch {
+            return false;
+        }
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+        // домен с зоной (site.ru, галерея.рф) или localhost
+        return url.hostname === 'localhost' || /^[^.]+(\.[^.]+)+$/.test(url.hostname);
     }
     
     static async createLinkWithValidation(linkData, userId) {

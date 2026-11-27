@@ -2,6 +2,7 @@ import { PgObject } from 'pgobject';
 import ExhibitionModel from '../models/ExhibitionModel.js';
 import ExhibitionWorkModel from '../models/ExhibitionWorkModel.js';
 import ExhibitionPhotoModel from '../models/ExhibitionPhotoModel.js';
+import { sanitizeHtml, toPublicWork } from '../utils/publicSafe.js';
 
 export default class ExhibitionService {
     // Превращает плоские show_* колонки в вложенный visibleFields{...},
@@ -106,7 +107,14 @@ export default class ExhibitionService {
 
         const works = await ExhibitionWorkModel.getArtIdsByExhibitionId(id);
         const photos = await ExhibitionPhotoModel.getResolvedByExhibitionId(id);
-        return { ...ExhibitionService.__toApiShape(exhibition), works, photos };
+        const shaped = ExhibitionService.__toApiShape(exhibition);
+        // наружу — только показываемые поля работ (см. CollectionService.getPublicCollection)
+        return {
+            ...shaped,
+            description: sanitizeHtml(shaped.description),
+            works: works.map(w => toPublicWork(w, shaped.visibleFields)),
+            photos,
+        };
     }
 
     static async updateExhibition(id, data, userId) {
@@ -172,7 +180,14 @@ export default class ExhibitionService {
 
         const works = await ExhibitionWorkModel.getResolvedWorksForExhibition(id);
         const photos = await ExhibitionPhotoModel.getResolvedByExhibitionId(id);
-        return { ...ExhibitionService.__toApiShape(exhibition), works, photos };
+        const shaped = ExhibitionService.__toApiShape(exhibition);
+        // наружу — только показываемые поля работ (см. CollectionService.getPublicCollection)
+        return {
+            ...shaped,
+            description: sanitizeHtml(shaped.description),
+            works: works.map(w => toPublicWork(w, shaped.visibleFields)),
+            photos,
+        };
     }
 
     // ============= ГАЛЕРЕЯ ФОТО СОБЫТИЯ =============

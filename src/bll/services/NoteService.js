@@ -2,6 +2,7 @@ import { PgObject } from 'pgobject';
 import NoteModel from '../models/NoteModel.js';
 import MyArtist from '../models/ArtistModel.js';
 import ArtService from './ArtService.js';
+import TaskService from './TaskService.js';
 
 const MAX_TITLE_LENGTH = 300;
 // HTML из редактора (форматирование без картинок) — с большим запасом
@@ -23,6 +24,7 @@ export default class NoteService {
             title: row.title,
             content: row.content ?? '',
             artist: row.artist_id ? { id: row.artist_id, name: row.artist_name ?? null } : null,
+            task: row.task_id ? { id: row.task_id, title: row.task_title ?? null, board_id: row.task_board_id ?? null } : null,
             createdBy: { id: row.user_id, name: row.creator_name ?? null, surname: row.creator_surname ?? null },
             updatedBy: row.updated_by
                 ? { id: row.updated_by, name: row.editor_name ?? null, surname: row.editor_surname ?? null }
@@ -34,11 +36,12 @@ export default class NoteService {
 
     static __selectSql(where) {
         return `
-            SELECT n.*, a.name AS artist_name,
+            SELECT n.*, a.name AS artist_name, t.title AS task_title, t.board_id AS task_board_id,
                 c.name AS creator_name, c.surname AS creator_surname,
                 e.name AS editor_name, e.surname AS editor_surname
             FROM my_note n
             LEFT JOIN my_artist a ON a.id = n.artist_id
+            LEFT JOIN my_task t ON t.id = n.task_id
             LEFT JOIN my_user c ON c.id = n.user_id
             LEFT JOIN my_user e ON e.id = n.updated_by
             WHERE ${where}
@@ -81,6 +84,13 @@ export default class NoteService {
         return artist.f.id;
     }
 
+    // Задача — та, к которой у пользователя есть доступ (её доска)
+    static async __normalizeTask(taskId, actorUser) {
+        if (taskId === null || taskId === undefined || taskId === '') return null;
+        const task = await TaskService.__loadTask(taskId, actorUser);
+        return task.f.id;
+    }
+
     /** Список без текста (он может быть большим) — для страницы заметок */
     static async list(actorUser) {
         const scope = await ArtService.__refScopeUserIds(actorUser.f.id);
@@ -107,12 +117,14 @@ export default class NoteService {
         const title = NoteService.__normalizeTitle(data?.title);
         const content = NoteService.__normalizeContent(data?.content);
         const artistId = await NoteService.__normalizeArtist(data?.artist_id, actorUser);
+        const taskId = await NoteService.__normalizeTask(data?.task_id, actorUser);
 
         const note = new NoteModel({
             user_id: actorUser.f.id,
             title,
             content,
             artist_id: artistId,
+            task_id: taskId,
             updated_by: null,
             ctime: new Date(),
             utime: new Date(),
@@ -121,7 +133,7 @@ export default class NoteService {
         return NoteService.__getResolved(note.f.id);
     }
 
-    /** Частичное изменение: title, content, artist_id — любые из них */
+    /** Частичное изменение: title, content, artist_id, task_id — любые из них */
     static async update(id, data, actorUser) {
         const note = await NoteService.__getAccessible(id, actorUser);
 
@@ -131,10 +143,14 @@ export default class NoteService {
         const artistId = data.artist_id !== undefined
             ? await NoteService.__normalizeArtist(data.artist_id, actorUser)
             : note.f.artist_id;
+        const taskId = data.task_id !== undefined
+            ? await NoteService.__normalizeTask(data.task_id, actorUser)
+            : note.f.task_id;
 
         note.f.title = title;
         note.f.content = content;
         note.f.artist_id = artistId;
+        note.f.task_id = taskId;
         note.f.updated_by = actorUser.f.id;
         note.f.utime = new Date();
         await note.save();

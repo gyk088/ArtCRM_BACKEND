@@ -32,7 +32,8 @@
     var value = num;
     var currency = workCurrency || 'RUB';
 
-    if (data.displayCurrency) {
+    // работа уже в валюте показа — курс к ней не применяется
+    if (data.displayCurrency && currency !== data.displayCurrency) {
       var rate = Number(data.currencyRate) > 0 ? Number(data.currencyRate) : 1;
       var rounding = Number(data.currencyRounding) > 0 ? Number(data.currencyRounding) : 1;
       value = roundToStep(num * rate, rounding);

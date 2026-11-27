@@ -102,6 +102,8 @@ const RULES = {
     'POST /api/v1/tasks': created('task'),
     'PUT /api/v1/tasks/:id': updated('task'),
     'PUT /api/v1/tasks/:id/move': rule('task', 'move', fromParam()),
+    'POST /api/v1/tasks/:id/files': updated('task'),
+    'DELETE /api/v1/tasks/:id/files/:fileId': updated('task'),
     'DELETE /api/v1/tasks/:id': deleted('task'),
     'POST /api/v1/tasks/boards': created('board'),
     'PUT /api/v1/tasks/boards/:id': updated('board'),
@@ -128,6 +130,67 @@ async function describe(type, ids) {
     }]));
 }
 
+// === «Было → стало» для ключевых полей работы ===
+// Перед изменяющим запросом снимаем значения, после — сравниваем; разницу
+// кладём в meta.changes: [{ field, from, to, from_currency?, to_currency? }].
+// Для статуса и художника храним названия на момент правки (их могут
+// переименовать или удалить).
+export const TRACKED_ART_FIELDS = ['price', 'currency', 'status', 'artist', 'quantity', 'edition'];
+
+async function snapshotArt(ids) {
+    const list = [...new Set(ids.filter(isUuid).map(String))];
+    if (!list.length) return new Map();
+    const rows = (await PgObject.query(`
+        SELECT a.id, a.price, a.currency, a.status, a.quantity, a.edition, st.name AS status_name, a.artist, ar.name AS artist_name
+        FROM my_art_object a
+        LEFT JOIN my_status st ON st.id = a.status
+        LEFT JOIN my_artist ar ON ar.id = a.artist
+        WHERE a.id = ANY($1::uuid[])
+    `, [list])).rows;
+    return new Map(rows.map(r => [r.id, r]));
+}
+
+const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+const refName = (id, name) => (id ? (name || 'без названия') : null);
+
+export function diffArt(before, after) {
+    if (!before || !after) return [];
+    const changes = [];
+    const bPrice = num(before.price);
+    const aPrice = num(after.price);
+    if (bPrice !== aPrice) {
+        changes.push({ field: 'price', from: bPrice, to: aPrice, from_currency: before.currency || null, to_currency: after.currency || null });
+    }
+    if ((before.currency || null) !== (after.currency || null)) {
+        changes.push({ field: 'currency', from: before.currency || null, to: after.currency || null });
+    }
+    if ((before.status || null) !== (after.status || null)) {
+        changes.push({ field: 'status', from: refName(before.status, before.status_name), to: refName(after.status, after.status_name) });
+    }
+    if ((before.quantity ?? null) !== (after.quantity ?? null)) {
+        changes.push({ field: 'quantity', from: before.quantity ?? null, to: after.quantity ?? null });
+    }
+    if ((before.edition || null) !== (after.edition || null)) {
+        changes.push({ field: 'edition', from: before.edition || null, to: after.edition || null });
+    }
+    if ((before.artist || null) !== (after.artist || null)) {
+        changes.push({ field: 'artist', from: refName(before.artist, before.artist_name), to: refName(after.artist, after.artist_name) });
+    }
+    return changes;
+}
+
+// Склейка двух правок подряд: «было» — из первой, «стало» — из последней;
+// поле, вернувшееся к исходному значению, из списка убираем
+export function mergeChanges(older = [], newer = []) {
+    const map = new Map((older || []).map(c => [c.field, { ...c }]));
+    for (const c of newer || []) {
+        const o = map.get(c.field);
+        map.set(c.field, o ? { ...c, from: o.from, ...(o.field === 'price' ? { from_currency: o.from_currency } : {}) } : { ...c });
+    }
+    return [...map.values()].filter(c => c.from !== c.to
+        || (c.field === 'price' && (c.from_currency || null) !== (c.to_currency || null)));
+}
+
 export default class ChangeLogService {
     /** Подключает запись истории ко всем изменяющим запросам из RULES */
     static register(fastify) {
@@ -136,6 +199,15 @@ export default class ChangeLogService {
             const r = ruleFor(request);
             if (!r) return;
             request.changeLogRule = r;
+            // работа: запомнить цену/валюту/статус/художника до изменения
+            if (r.type === 'art' && !r.needsResponse && r.action !== 'delete') {
+                try {
+                    const ids = await r.ids({ request });
+                    request.changeLogArtBefore = await snapshotArt(ids);
+                } catch (e) {
+                    request.log.error(e, 'change log: art snapshot failed');
+                }
+            }
             if (!r.pre) return;
             try {
                 const ids = await r.ids({ request });
@@ -162,9 +234,14 @@ export default class ChangeLogService {
                 const action = typeof r.action === 'function' ? r.action({ request }) : r.action;
                 // описание до запроса (удаление, продажи) или после (создание, правка)
                 const info = r.pre ? request.changeLogPre : await describe(r.type, ids);
+                const before = request.changeLogArtBefore;
+                const after = before?.size ? await snapshotArt(ids) : null;
                 for (const id of ids.filter(isUuid)) {
                     const d = info?.get(String(id));
                     if (!d) continue;
+                    const changes = after ? diffArt(before.get(String(id)), after.get(String(id))) : [];
+                    let meta = request.impersonatedBy ? { ...(d.meta || {}), impersonated_by: request.impersonatedBy } : d.meta;
+                    if (changes.length) meta = { ...(meta || {}), changes };
                     await ChangeLogService.write({
                         type: r.type,
                         id: String(id),
@@ -172,7 +249,7 @@ export default class ChangeLogService {
                         action,
                         actorId: request.user.f.id,
                         ownerId: d.owner_id,
-                        meta: request.impersonatedBy ? { ...(d.meta || {}), impersonated_by: request.impersonatedBy } : d.meta,
+                        meta,
                     });
                 }
             } catch (e) {
@@ -185,15 +262,23 @@ export default class ChangeLogService {
         // Повторная правка того же человека подряд — обновляем время последней строки
         if (action === 'update' || action === 'move') {
             const last = (await PgObject.query(`
-                SELECT id, action, actor_id FROM my_change_log
+                SELECT id, action, actor_id, meta FROM my_change_log
                 WHERE entity_type = $1 AND entity_id = $2
                 ORDER BY ctime DESC LIMIT 1
             `, [type, id])).rows[0];
             if (last && last.actor_id === actorId && last.action === action) {
+                // «было → стало» склеиваем: было — из первой правки, стало — из последней
+                let merged = last.meta || null;
+                if (last.meta?.changes || meta?.changes) {
+                    const changes = mergeChanges(last.meta?.changes, meta?.changes);
+                    merged = { ...(last.meta || {}), ...(meta || {}), changes };
+                    if (!changes.length) delete merged.changes;
+                    if (!Object.keys(merged).length) merged = null;
+                }
                 const res = await PgObject.query(`
-                    UPDATE my_change_log SET ctime = now(), entity_name = $2
+                    UPDATE my_change_log SET ctime = now(), entity_name = $2, meta = $4::jsonb
                     WHERE id = $1 AND ctime > now() - ($3 || ' minutes')::interval
-                `, [last.id, name, String(COLLAPSE_MINUTES)]);
+                `, [last.id, name, String(COLLAPSE_MINUTES), merged ? JSON.stringify(merged) : null]);
                 if (res.rowCount) return;
             }
         }

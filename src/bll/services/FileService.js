@@ -114,9 +114,31 @@ export default class FileService {
    * @return {object} новый FileModel
    * @static
   */
+  /**
+   * Копировать можно свой файл (или файл своей галереи) и картинку работы,
+   * которая и так открыта всем в публичной ссылке/выставке — это нужно для
+   * импорта чужой ссылки. Любой другой чужой файл — нельзя.
+   */
+  static async __canCopy(file, user) {
+    const scope = await sharingScopeUserIds(user);
+    if (scope.includes(file.f.user_id)) return true;
+    const { rows } = await FileModel.query(`
+      SELECT 1 FROM my_art_object ao
+      WHERE (ao.avatar_id = $1 OR EXISTS (SELECT 1 FROM my_art_object_image i WHERE i.art_id = ao.id AND i.file_id = $1))
+        AND (EXISTS (SELECT 1 FROM my_collection_work cw WHERE cw.art_id = ao.id)
+          OR EXISTS (SELECT 1 FROM my_exhibition_work ew WHERE ew.art_id = ao.id))
+      LIMIT 1`, [file.f.id]);
+    return rows.length > 0;
+  }
+
   static async copyFile(fileId, user) {
-    const sourceFile = await FileModel.getById(fileId);
-    if (!sourceFile) {
+    let sourceFile = null;
+    try {
+      sourceFile = await FileModel.getById(fileId);
+    } catch {
+      // невалидный uuid
+    }
+    if (!sourceFile || !(await FileService.__canCopy(sourceFile, user))) {
       throw new Error('Source file not found');
     }
 

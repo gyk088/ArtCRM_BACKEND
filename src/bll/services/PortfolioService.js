@@ -148,10 +148,12 @@ export default class PortfolioService {
 
         const works = new Map((await PgObject.query(`
             SELECT ao.id, ao.name, ao.year, ao.technique, ao.size, ao.description,
-                f.id AS f_id, f.ext AS f_ext, s.id AS sale_id
+                f.id AS f_id, f.ext AS f_ext,
+                -- «продано» — проданы все экземпляры (у тиража может остаться часть)
+                (SELECT COALESCE(SUM(s.quantity), 0) FROM my_sale s WHERE s.art_id = ao.id) >= COALESCE(ao.quantity, 1)
+                    AS sold_out
             FROM my_art_object ao
             LEFT JOIN my_file f ON f.id = ao.avatar_id
-            LEFT JOIN my_sale s ON s.art_id = ao.id
             WHERE ao.id = ANY($1::uuid[])
         `, [[...workIds]])).rows.map(w => [w.id, {
             id: w.id,
@@ -160,7 +162,7 @@ export default class PortfolioService {
             technique: w.technique ?? null,
             size: w.size ?? null,
             description: w.description ?? null,
-            sold: !!w.sale_id,
+            sold: !!w.sold_out,
             avatar: fileDto(w.f_id, w.f_ext),
         }]));
 

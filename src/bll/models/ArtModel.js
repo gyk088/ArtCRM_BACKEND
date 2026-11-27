@@ -2,6 +2,19 @@ import { PgObject } from 'pgobject';
 import { getFileBaseUrl, CURRENCIES } from '../utils/const.js';
 import { thumbUrl } from '../utils/thumbs.js';
 
+// Сводка продаж работы: последняя продажа + сколько экземпляров продано.
+// У работы может быть несколько продаж (тираж), поэтому не простой JOIN —
+// иначе строки работ задвоятся. Нет продаж — все поля NULL.
+const SALE_SUMMARY_SQL = `
+  SELECT s.id, s.sale_date, s.sale_price, s.currency,
+    t.sold_qty, t.sales_count
+  FROM (SELECT SUM(quantity)::int AS sold_qty, COUNT(*)::int AS sales_count
+        FROM my_sale WHERE art_id = ao.id) t
+  JOIN my_sale s ON s.art_id = ao.id
+  ORDER BY s.sale_date DESC, s.ctime DESC
+  LIMIT 1
+`;
+
 export default class MyArtObject extends PgObject {
   static get schema() {
     return {
@@ -46,6 +59,24 @@ export default class MyArtObject extends PgObject {
             throw new Error(`Invalid currency: must be one of ${CURRENCIES.join(', ')}`);
           }
           return currency;
+        }
+      },
+      // тираж — подпись: «3/30», «AP», «тираж 30»
+      edition: {
+        set(edition) {
+          if (edition === undefined || edition === null) return null;
+          const value = String(edition).trim();
+          if (value.length > 100) throw new Error('edition too long (max 100 characters)');
+          return value || null;
+        }
+      },
+      // экземпляров на продажу; null — уникальная работа (1 экземпляр)
+      quantity: {
+        set(quantity) {
+          if (quantity === undefined || quantity === null || quantity === '') return null;
+          const n = Number(quantity);
+          if (!Number.isInteger(n) || n < 1 || n > 100000) throw new Error('quantity must be an integer from 1');
+          return n;
         }
       },
       year: {
@@ -112,10 +143,11 @@ export default class MyArtObject extends PgObject {
         creator.name as creator_name, creator.surname as creator_surname,
         editor.name as editor_name, editor.surname as editor_surname,
         sale.id as sale_id, sale.sale_date as sale_date,
-        sale.sale_price as sale_price, sale.currency as sale_currency
+        sale.sale_price as sale_price, sale.currency as sale_currency,
+        sale.sold_qty as sold_qty, sale.sales_count as sales_count
       FROM my_art_object ao
       LEFT JOIN my_file f ON ao.avatar_id = f.id
-      LEFT JOIN my_sale sale ON sale.art_id = ao.id
+      LEFT JOIN LATERAL (${SALE_SUMMARY_SQL}) sale ON true
       LEFT JOIN my_user creator ON ao.user_id = creator.id
       LEFT JOIN my_user editor ON ao.updated_by = editor.id
       WHERE ao.user_id = $1
@@ -182,7 +214,10 @@ export default class MyArtObject extends PgObject {
     }
     if (has('sold')) {
       if (!['true', 'false'].includes(String(filters.sold))) throw new Error('Invalid filter value: sold');
-      conditions.push(String(filters.sold) === 'true' ? 'sale.id IS NOT NULL' : 'sale.id IS NULL');
+      // продана — есть хотя бы одна продажа; в наличии — остались экземпляры
+      conditions.push(String(filters.sold) === 'true'
+        ? 'sale.id IS NOT NULL'
+        : '(sale.id IS NULL OR sale.sold_qty < COALESCE(ao.quantity, 1))');
     }
     if (has('imported')) {
       if (!['true', 'false'].includes(String(filters.imported))) throw new Error('Invalid filter value: imported');
@@ -195,10 +230,11 @@ export default class MyArtObject extends PgObject {
         creator.name as creator_name, creator.surname as creator_surname,
         editor.name as editor_name, editor.surname as editor_surname,
         sale.id as sale_id, sale.sale_date as sale_date,
-        sale.sale_price as sale_price, sale.currency as sale_currency
+        sale.sale_price as sale_price, sale.currency as sale_currency,
+        sale.sold_qty as sold_qty, sale.sales_count as sales_count
       FROM my_art_object ao
       LEFT JOIN my_file f ON ao.avatar_id = f.id
-      LEFT JOIN my_sale sale ON sale.art_id = ao.id
+      LEFT JOIN LATERAL (${SALE_SUMMARY_SQL}) sale ON true
       LEFT JOIN my_user creator ON ao.user_id = creator.id
       LEFT JOIN my_user editor ON ao.updated_by = editor.id
       WHERE (ao.user_id = $1
@@ -228,10 +264,11 @@ export default class MyArtObject extends PgObject {
         creator.name as creator_name, creator.surname as creator_surname,
         editor.name as editor_name, editor.surname as editor_surname,
         sale.id as sale_id, sale.sale_date as sale_date,
-        sale.sale_price as sale_price, sale.currency as sale_currency
+        sale.sale_price as sale_price, sale.currency as sale_currency,
+        sale.sold_qty as sold_qty, sale.sales_count as sales_count
       FROM my_art_object ao
       LEFT JOIN my_file f ON ao.avatar_id = f.id
-      LEFT JOIN my_sale sale ON sale.art_id = ao.id
+      LEFT JOIN LATERAL (${SALE_SUMMARY_SQL}) sale ON true
       LEFT JOIN my_user creator ON ao.user_id = creator.id
       LEFT JOIN my_user editor ON ao.updated_by = editor.id
       WHERE ao.id = $1
@@ -253,16 +290,24 @@ export default class MyArtObject extends PgObject {
   static __withAvatarAndAuthors(row) {
     const {
       creator_name, creator_surname, editor_name, editor_surname,
-      sale_id, sale_date, sale_price, sale_currency,
+      sale_id, sale_date, sale_price, sale_currency, sold_qty, sales_count,
       ...rest
     } = row;
     const withAvatar = MyArtObject.__withAvatar(rest);
+    const total = withAvatar.quantity ?? 1;
+    const sold = sold_qty ?? 0;
     return {
       ...withAvatar,
+      // экземпляры: продано / осталось (уникальная работа — 1 экземпляр)
+      sold_count: sold,
+      available: Math.max(total - sold, 0),
       // Краткая информация о продаже (my_sale) — null, если работа не продана.
       // Полная запись — GET /api/v1/sales/art/:artId.
       sale: sale_id
-        ? { id: sale_id, sale_date, sale_price: sale_price === null ? null : Number(sale_price), currency: sale_currency }
+        ? {
+          id: sale_id, sale_date, sale_price: sale_price === null ? null : Number(sale_price), currency: sale_currency,
+          sales_count: sales_count ?? 1,
+        }
         : null,
       createdBy: withAvatar.user_id
         ? { id: withAvatar.user_id, name: creator_name, surname: creator_surname }

@@ -1,4 +1,5 @@
 import { PgObject } from 'pgobject';
+import { sharingScopeUserIds } from '../utils/userAccess.js';
 import { TaskStatusModel, TaskBoardModel, TaskModel } from '../models/TaskModels.js';
 import ArtService from './ArtService.js';
 import MyArtist from '../models/ArtistModel.js';
@@ -271,7 +272,9 @@ export default class TaskService {
                 c.name AS creator_name, c.surname AS creator_surname,
                 e.name AS editor_name, e.surname AS editor_surname,
                 a.name AS assignee_name, a.surname AS assignee_surname,
-                ar.name AS artist_name
+                ar.name AS artist_name,
+                (SELECT count(*) FROM my_note nn WHERE nn.task_id = t.id)::int AS notes_count,
+                (SELECT count(*) FROM my_task_file tf WHERE tf.task_id = t.id)::int AS files_count
             FROM my_task t
             JOIN my_task_status s ON s.id = t.status_id
             LEFT JOIN my_user c ON c.id = t.user_id
@@ -292,6 +295,9 @@ export default class TaskService {
             is_closed: !!r.status_is_final,
             assignee: personRow(r.assignee_id, r.assignee_name, r.assignee_surname),
             artist: r.artist_id ? { id: r.artist_id, name: r.artist_name ?? null } : null,
+            // заметки и файлы задачи (значки на карточке)
+            notes_count: r.notes_count ?? 0,
+            files_count: r.files_count ?? 0,
             due_date: r.due_date,
             priority: r.priority,
             order_num: r.order_num,
@@ -323,6 +329,61 @@ export default class TaskService {
             throw new Error('Task not found');
         }
         return task;
+    }
+
+    // === Заметки и файлы задачи ===
+
+    /** Заметки (из «Заметок», привязанные к задаче) и прикреплённые файлы */
+    static async attachments(id, actorUser) {
+        const task = await TaskService.__loadTask(id, actorUser);
+        const notes = (await PgObject.query(`
+            SELECT n.id, n.title, n.content, n.ctime, n.utime, n.user_id,
+                c.name AS creator_name, c.surname AS creator_surname
+            FROM my_note n
+            LEFT JOIN my_user c ON c.id = n.user_id
+            WHERE n.task_id = $1
+            ORDER BY n.utime DESC NULLS LAST
+        `, [task.f.id])).rows.map(n => ({
+            id: n.id,
+            title: n.title,
+            preview: String(n.content || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ')
+                .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+                .replace(/\s+/g, ' ').trim().slice(0, 160),
+            createdBy: personRow(n.user_id, n.creator_name, n.creator_surname),
+            utime: n.utime || n.ctime,
+        }));
+        const files = (await PgObject.query(`
+            SELECT f.id, f.name, f.ext, f.mimetype, f.comment, f.size, tf.ctime AS attached_at
+            FROM my_task_file tf
+            JOIN my_file f ON f.id = tf.file_id
+            WHERE tf.task_id = $1
+            ORDER BY tf.ctime
+        `, [task.f.id])).rows;
+        return { notes, files };
+    }
+
+    /** Прикрепить файл из «Файлов» (свой или галереи) */
+    static async attachFile(id, fileId, actorUser) {
+        const task = await TaskService.__loadTask(id, actorUser);
+        if (!UUID_RE.test(String(fileId || ''))) throw new Error('File not found');
+        const scope = await sharingScopeUserIds(actorUser);
+        const file = (await PgObject.query(
+            'SELECT id FROM my_file WHERE id = $1 AND user_id = ANY($2::uuid[])', [String(fileId), scope]
+        )).rows[0];
+        if (!file) throw new Error('File not found');
+        await PgObject.query(`
+            INSERT INTO my_task_file (task_id, file_id, user_id) VALUES ($1, $2, $3)
+            ON CONFLICT (task_id, file_id) DO NOTHING
+        `, [task.f.id, file.id, actorUser.f.id]);
+        await TaskService.__touchBoard(task.f.board_id, actorUser).catch(() => {});
+        return TaskService.attachments(task.f.id, actorUser);
+    }
+
+    /** Открепить файл (сам файл остаётся в «Файлах») */
+    static async detachFile(id, fileId, actorUser) {
+        const task = await TaskService.__loadTask(id, actorUser);
+        await PgObject.query('DELETE FROM my_task_file WHERE task_id = $1 AND file_id = $2', [task.f.id, String(fileId)]);
+        return TaskService.attachments(task.f.id, actorUser);
     }
 
     /** Проверка и нормализация полей задачи (partial — только переданные) */

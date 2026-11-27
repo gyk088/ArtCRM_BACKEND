@@ -197,10 +197,15 @@ export default class ArtService {
         artObject.f.price = artData.price !== undefined ? artData.price : artObject.f.price;
         artObject.f.currency = artData.currency !== undefined ? artData.currency : artObject.f.currency;
         artObject.f.year = artData.year !== undefined ? artData.year : artObject.f.year;
+        artObject.f.edition = artData.edition !== undefined ? artData.edition : artObject.f.edition;
+        const quantityChanged = artData.quantity !== undefined && (artData.quantity || null) !== (artObject.f.quantity ?? null);
+        if (artData.quantity !== undefined) artObject.f.quantity = artData.quantity;
+        if (quantityChanged) await ArtService.__assertQuantityCoversSales(artObject);
         artObject.f.updated_by = actorUser.f.id;
         artObject.f.utime = new Date();
 
         await artObject.save();
+        if (quantityChanged) await ArtService.__syncSoldStatus(artObject.f.id, actorUser);
 
         if (Array.isArray(artData.images)) {
             await ArtImageModel.setImagesForArt(artObject.f.id, this.__extractImageFileIds(artData.images));
@@ -208,6 +213,24 @@ export default class ArtService {
         if (tagIds) await ArtService.__setTagsForArt(artObject.f.id, tagIds);
 
         return MyArtObject.getByIdWithAvatar(artObject.f.id);
+    }
+
+    /**
+     * Экземпляров не может стать меньше, чем уже продано (тираж): сначала
+     * нужно отменить лишние продажи.
+     */
+    static async __assertQuantityCoversSales(artObject) {
+        const res = await PgObject.query('SELECT COALESCE(SUM(quantity), 0)::int AS sold FROM my_sale WHERE art_id = $1', [artObject.f.id]);
+        const sold = res.rows[0].sold;
+        if (sold > (artObject.f.quantity ?? 1)) {
+            throw new Error(`Quantity cannot be less than already sold (${sold})`);
+        }
+    }
+
+    // Поменяли количество экземпляров — проданы ли теперь все (статус продажи)
+    static async __syncSoldStatus(artId, actorUser) {
+        const { default: SaleService } = await import('./SaleService.js');
+        await SaleService.syncSoldStatus(artId, actorUser);
     }
 
     // Проданную работу удалить нельзя — она молча пропала бы из отчётов о
@@ -494,13 +517,46 @@ export default class ArtService {
 
     // ============= STATUS METHODS =============
 
+    // is_sold из запроса: undefined — не менять, иначе строго true/false
+    static __parseIsSold(value) {
+        if (value === undefined) return undefined;
+        if (typeof value !== 'boolean') throw new Error('is_sold must be true or false');
+        return value;
+    }
+
+    /**
+     * Статус продажи может быть только один: снять отметку с остальных
+     * статусов, которые видит userId (у галереи — общие статусы галереи и
+     * её менеджеров).
+     */
+    static async __clearOtherSoldStatuses(statusId, userId) {
+        const ids = await ArtService.__refScopeUserIds(userId);
+        await PgObject.query(
+            'UPDATE my_status SET is_sold = false WHERE is_sold AND user_id = ANY($1::uuid[]) AND id <> $2',
+            [ids, statusId]
+        );
+    }
+
+    /** id статуса продажи, который видит userId, или null, если такой не отмечен */
+    static async getSoldStatusId(userId) {
+        const ids = await ArtService.__refScopeUserIds(userId);
+        const result = await PgObject.query(
+            'SELECT id FROM my_status WHERE is_sold AND user_id = ANY($1::uuid[]) ORDER BY (user_id = $2) DESC LIMIT 1',
+            [ids, userId]
+        );
+        return result.rows[0]?.id ?? null;
+    }
+
     static async createStatus(statusData, userId) {
+        const isSold = ArtService.__parseIsSold(statusData?.is_sold);
         const status = new MyStatus({
             ...statusData,
+            is_sold: isSold ?? false,
             user_id: userId
         });
 
         await status.save();
+        if (isSold) await ArtService.__clearOtherSoldStatuses(status.f.id, userId);
         return status;
     }
 
@@ -531,8 +587,11 @@ export default class ArtService {
 
         status.f.name = statusData.name !== undefined ? statusData.name : status.f.name;
         status.f.color = statusData.color !== undefined ? statusData.color : status.f.color;
+        const isSold = ArtService.__parseIsSold(statusData.is_sold);
+        if (isSold !== undefined) status.f.is_sold = isSold;
 
         await status.save();
+        if (isSold) await ArtService.__clearOtherSoldStatuses(status.f.id, userId);
         return status;
     }
 
@@ -982,10 +1041,13 @@ export default class ArtService {
             }
         });
 
+        const quantityChanged = updates.quantity !== undefined;
+        if (quantityChanged) await ArtService.__assertQuantityCoversSales(artObject);
         artObject.f.updated_by = actorUser.f.id;
         artObject.f.utime = new Date();
         await artObject.save();
         if (tagIds) await ArtService.__setTagsForArt(id, tagIds);
+        if (quantityChanged) await ArtService.__syncSoldStatus(id, actorUser);
 
         return MyArtObject.getByIdWithAvatar(id);
     }

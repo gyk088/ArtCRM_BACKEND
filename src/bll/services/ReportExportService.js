@@ -31,7 +31,7 @@ function styleHeader(row) {
  */
 export default class ReportExportService {
     static async buildXlsx(id, actorUser) {
-        const { report, rows, summary } = await ReportService.compute(id, actorUser);
+        const { report, rows, summary, expenses = [] } = await ReportService.compute(id, actorUser);
         const cur = report.currency;
 
         const wb = new ExcelJS.Workbook();
@@ -43,6 +43,8 @@ export default class ReportExportService {
         ws.columns = [
             { header: 'Дата продажи', key: 'date', width: 13, style: { numFmt: DATE_FMT } },
             { header: 'Работа', key: 'art', width: 32 },
+            // экземпляров в продаже (тираж); цены — за все экземпляры
+            { header: 'Экз.', key: 'qty', width: 6 },
             { header: 'Художник', key: 'artist', width: 22 },
             { header: 'Год', key: 'year', width: 7 },
             { header: 'Серия', key: 'seria', width: 18 },
@@ -60,7 +62,7 @@ export default class ReportExportService {
             { header: `Художнику, ${cur}`, key: 'net', width: 15, style: { numFmt: MONEY_FMT } },
             { header: 'Расчёт с художником', key: 'paid', width: 12 },
             { header: 'Покупатель', key: 'buyer', width: 22 },
-            { header: 'Оформил(а)', key: 'sold_by', width: 20 },
+            { header: 'Продал(а)', key: 'sold_by', width: 20 },
             { header: 'Комментарий', key: 'comment', width: 30 },
         ];
         styleHeader(ws.getRow(1));
@@ -69,6 +71,7 @@ export default class ReportExportService {
             const row = ws.addRow({
                 date: toExcelDate(r.sale_date),
                 art: r.art_name,
+                qty: r.quantity ?? 1,
                 artist: r.artist?.name || '',
                 year: r.art_year ?? null,
                 seria: r.seria?.name || '',
@@ -141,6 +144,17 @@ export default class ReportExportService {
         kv(`К выплате, ${cur}`, summary.net_total, MONEY_FMT).font = { bold: true };
         kv(`Выплачено, ${cur}`, summary.paid_total, MONEY_FMT);
         kv(`Осталось выплатить, ${cur}`, summary.unpaid_total, MONEY_FMT);
+        if (expenses.length) {
+            kv(`Расходы галереи, ${cur}`, summary.expenses_total, MONEY_FMT);
+            kv(`Доход галереи после расходов, ${cur}`, summary.gallery_after_expenses, MONEY_FMT).font = { bold: true };
+            if (summary.expenses_missing_rates?.length) {
+                const w = ss.addRow([
+                    'Расходы без курса (не вошли в итог): ' +
+                    summary.expenses_missing_rates.map(m => `${m.currency} — ${m.count}`).join(', '),
+                ]);
+                w.font = { color: { argb: 'FFB4441C' }, bold: true };
+            }
+        }
         if (summary.missing_rates.length) {
             const warn = ss.addRow([
                 'Не вошли в итог (нет курса): ' +
@@ -187,6 +201,37 @@ export default class ReportExportService {
                 ];
             }));
 
+        // ---------- Расходы ----------
+        if (expenses.length) {
+            const es = wb.addWorksheet('Расходы');
+            es.columns = [
+                { header: 'Дата', key: 'date', width: 12 },
+                { header: 'Расход', key: 'title', width: 40 },
+                { header: 'Сумма', key: 'amount', width: 14 },
+                { header: 'Валюта', key: 'currency', width: 9 },
+                { header: `В ${cur}`, key: 'converted', width: 14 },
+                { header: 'Комментарий', key: 'comment', width: 40 },
+            ];
+            styleHeader(es.getRow(1));
+            for (const e of expenses) {
+                const row = es.addRow({
+                    date: e.date ? new Date(`${e.date}T00:00:00Z`) : null,
+                    title: e.title,
+                    amount: e.amount,
+                    currency: e.currency,
+                    converted: e.amount_converted ?? 'нет курса',
+                    comment: e.comment || '',
+                });
+                row.getCell('date').numFmt = 'dd.mm.yyyy';
+                row.getCell('amount').numFmt = MONEY_FMT;
+                if (e.amount_converted !== null) row.getCell('converted').numFmt = MONEY_FMT;
+                else row.getCell('converted').font = { color: { argb: 'FFB4441C' } };
+            }
+            const total = es.addRow({ title: 'Итого', converted: summary.expenses_total });
+            total.font = { bold: true };
+            total.getCell('converted').numFmt = MONEY_FMT;
+        }
+
         // ---------- Параметры ----------
         const ps = wb.addWorksheet('Параметры');
         ps.columns = [{ width: 26 }, { width: 60 }];
@@ -212,6 +257,12 @@ export default class ReportExportService {
             [`Цена продажи, ${cur}`, f.price_min !== null || f.price_max !== null
                 ? `от ${f.price_min ?? '—'} до ${f.price_max ?? '—'}` : 'любая'],
         ];
+        // Отчёт «выбранные работы»: периода и фильтров нет — вместо них число работ
+        if (report.type === 'manual') {
+            const keep = new Set(['Отчёт', 'Валюта отчёта', 'Комиссия галереи', 'Индивидуальные комиссии', 'Сформирован']);
+            params.splice(0, params.length, ...params.filter(([k]) => keep.has(k)),
+                ['Тип отчёта', `выбранные работы (${(f.works || []).length})`]);
+        }
         styleHeader(ps.addRow(['Параметр', 'Значение']));
         params.forEach(p => ps.addRow(p));
 

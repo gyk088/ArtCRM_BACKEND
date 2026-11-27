@@ -50,6 +50,14 @@ export default class ReportController {
         }
     }
 
+    static async soldWorks(request, reply) {
+        try {
+            return await ReportService.soldWorks(request.user);
+        } catch (error) {
+            reply.code(400).send({ error: error.message });
+        }
+    }
+
     static async suggestedRates(request, reply) {
         try {
             return await ReportService.getSuggestedRates(request.query.currency, request.user, request.query.exclude || null);

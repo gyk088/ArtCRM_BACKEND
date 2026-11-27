@@ -6,7 +6,11 @@ import { toPerson } from '../utils/userAccess.js';
 import { CURRENCIES, getFileBaseUrl } from '../utils/const.js';
 import { thumbUrl } from '../utils/thumbs.js';
 
-const REPORT_TYPES = ['sales'];
+// sales — продажи по фильтрам; manual — только выбранные вручную работы
+// (проданные; список — filters.works)
+const REPORT_TYPES = ['sales', 'manual'];
+const MAX_MANUAL_WORKS = 2000;
+const MAX_EXPENSES = 500;
 const MAX_NAME_LENGTH = 200;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -126,7 +130,10 @@ export default class ReportService {
             artist_paid: artistPaid,
             price_min: num('price_min', { min: 0 }),
             price_max: num('price_max', { min: 0 }),
+            // отчёт «выбранные работы» — id работ (art_id проданных работ)
+            works: uuids('works'),
         };
+        if (out.works.length > MAX_MANUAL_WORKS) throw new Error(`Too many works (max ${MAX_MANUAL_WORKS})`);
         if (out.date_from && out.date_to && out.date_from > out.date_to) {
             throw new Error('date_from must be before date_to');
         }
@@ -201,6 +208,58 @@ export default class ReportService {
         }
     }
 
+    // ============= РАСХОДЫ =============
+    // Общие расходы галереи в отчёте (аренда, реклама…): всегда за счёт
+    // галереи — уменьшают её доход, сумма художникам не меняется.
+
+    static __normalizeExpenses(raw) {
+        if (raw === null) return [];
+        if (!Array.isArray(raw)) throw new Error('expenses must be an array');
+        if (raw.length > MAX_EXPENSES) throw new Error(`Too many expenses (max ${MAX_EXPENSES})`);
+        return raw.map((e) => {
+            if (!e || typeof e !== 'object') throw new Error('Invalid expense');
+            const title = typeof e.title === 'string' ? e.title.trim() : '';
+            if (!title) throw new Error('Expense title is required');
+            if (title.length > 300) throw new Error('Expense title too long (max 300)');
+            const amount = Number(e.amount);
+            if (e.amount === null || e.amount === '' || !Number.isFinite(amount) || amount < 0) {
+                throw new Error('Expense amount must be >= 0');
+            }
+            if (!CURRENCIES.includes(e.currency)) throw new Error('Invalid expense currency');
+            const date = e.date === undefined || e.date === null || e.date === '' ? null : e.date;
+            if (date !== null && (typeof date !== 'string' || !DATE_RE.test(date))) throw new Error('Invalid expense date');
+            const comment = typeof e.comment === 'string' && e.comment.trim() ? e.comment.trim() : null;
+            if (comment && comment.length > 1000) throw new Error('Expense comment too long (max 1000)');
+            return { date, title, amount: round2(amount), currency: e.currency, comment };
+        });
+    }
+
+    static async __getExpenses(reportId) {
+        const result = await PgObject.query(`
+            SELECT id, expense_date, title, amount, currency, comment
+            FROM my_report_expense WHERE report_id = $1 ORDER BY order_num, ctime
+        `, [reportId]);
+        return result.rows.map(r => ({
+            id: r.id,
+            date: r.expense_date,
+            title: r.title,
+            amount: toNum(r.amount),
+            currency: r.currency,
+            comment: r.comment,
+        }));
+    }
+
+    static async __setExpenses(reportId, expenses) {
+        await PgObject.query('DELETE FROM my_report_expense WHERE report_id = $1', [reportId]);
+        let i = 0;
+        for (const e of expenses) {
+            await PgObject.query(`
+                INSERT INTO my_report_expense (report_id, expense_date, title, amount, currency, comment, order_num)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+            `, [reportId, e.date, e.title, e.amount, e.currency, e.comment, i++]);
+        }
+    }
+
     // ============= КУРСЫ =============
 
     static async __getRates(reportId) {
@@ -262,7 +321,7 @@ export default class ReportService {
 
     // ============= CRUD =============
 
-    static toDto(report, rates, owner = null, commissionOverrides = {}) {
+    static toDto(report, rates, owner = null, commissionOverrides = {}, expenses = []) {
         return {
             id: report.f.id,
             user_id: report.f.user_id,
@@ -275,6 +334,8 @@ export default class ReportService {
             commission_pct: toNum(report.f.commission_pct),
             // индивидуальные комиссии продаж в этом отчёте: { [sale_id]: pct }
             commission_overrides: commissionOverrides,
+            // общие расходы галереи в этом отчёте
+            expenses,
             ctime: report.f.ctime,
             utime: report.f.utime,
         };
@@ -314,7 +375,8 @@ export default class ReportService {
             report,
             await ReportService.__getRates(report.f.id),
             null,
-            await ReportService.__getCommissionOverrides(report.f.id)
+            await ReportService.__getCommissionOverrides(report.f.id),
+            await ReportService.__getExpenses(report.f.id)
         );
     }
 
@@ -369,6 +431,7 @@ export default class ReportService {
             ? ReportService.__normalizeCommission(data.commission_pct)
             : toNum(report.f.commission_pct);
         const overrides = await ReportService.__normalizeCommissionOverrides(data.commission_overrides);
+        const expenses = data.expenses !== undefined ? ReportService.__normalizeExpenses(data.expenses) : null;
         let rates = null;
         if (data.rates !== undefined) {
             rates = ReportService.__normalizeRates(data.rates, currency);
@@ -385,6 +448,7 @@ export default class ReportService {
         await report.save();
         if (rates !== null) await ReportService.__setRates(report.f.id, rates);
         await ReportService.__applyCommissionOverrides(report.f.id, overrides);
+        if (expenses !== null) await ReportService.__setExpenses(report.f.id, expenses);
 
         return ReportService.__fullDto(report);
     }
@@ -419,9 +483,10 @@ export default class ReportService {
         if (filters.contacts.length) where.push(`s.contact_id = ANY(${add(filters.contacts)}::uuid[])`);
         if (filters.sold_by.length) where.push(`s.sold_by = ANY(${add(filters.sold_by)}::uuid[])`);
         if (filters.currencies.length) where.push(`s.currency = ANY(${add(filters.currencies)}::text[])`);
+        if (filters.works?.length) where.push(`s.art_id = ANY(${add(filters.works)}::uuid[])`);
 
         const result = await PgObject.query(`
-            SELECT s.id, s.art_id, s.sale_date, s.list_price, s.sale_price, s.currency,
+            SELECT s.id, s.art_id, s.sale_date, s.list_price, s.sale_price, s.currency, s.quantity,
                 s.discount_type, s.discount_value, s.comment, s.contact_id, s.sold_by,
                 s.artist_paid, s.artist_paid_at, s.commission_pct AS sale_commission_pct,
                 ao.name AS art_name, ao.year AS art_year, ao.technique AS art_technique, ao.size AS art_size,
@@ -452,7 +517,13 @@ export default class ReportService {
     static async compute(id, actorUser) {
         const report = await ReportService.__getAccessible(id, actorUser);
         const dto = await ReportService.__fullDto(report);
-        const { filters, currency: reportCurrency, rates } = dto;
+        const { currency: reportCurrency, rates } = dto;
+        // Отчёт «выбранные работы»: только отмеченные работы, остальные
+        // фильтры не применяются (их и нет в интерфейсе такого отчёта)
+        const isManual = dto.type === 'manual';
+        const filters = isManual
+            ? { ...ReportService.__normalizeFilters({}), works: dto.filters?.works || [] }
+            : dto.filters;
         // Комиссия продажи: индивидуальная в этом отчёте, иначе комиссия
         // художника по умолчанию (анкета в «Мои художники»), иначе общая отчёта
         // Порядок: индивидуальная в этом отчёте → своя у продажи (задаётся в
@@ -467,8 +538,14 @@ export default class ReportService {
         };
         const rateFor = (cur) => (cur === reportCurrency ? 1 : rates[cur] ?? null);
 
-        const salesRows = await ReportService.__querySales(filters, actorUser);
-        const currenciesInData = [...new Set(salesRows.map(r => r.currency))].sort();
+        const salesRows = isManual && !filters.works.length
+            ? []
+            : await ReportService.__querySales(filters, actorUser);
+        // валюты, для которых нужен курс: продажи и расходы отчёта
+        const currenciesInData = [...new Set([
+            ...salesRows.map(r => r.currency),
+            ...(dto.expenses || []).map(e => e.currency),
+        ])].sort();
 
         let rows = salesRows.map(r => {
             const listPrice = toNum(r.list_price);
@@ -485,6 +562,8 @@ export default class ReportService {
                 sale_id: r.id,
                 art_id: r.art_id,
                 art_name: r.art_name,
+                // экземпляров в продаже (тираж); цены — за все экземпляры
+                quantity: r.quantity ?? 1,
                 art_year: r.art_year,
                 art_technique: r.art_technique,
                 art_size: r.art_size,
@@ -533,12 +612,74 @@ export default class ReportService {
         if (filters.price_min !== null) rows = rows.filter(r => r.sale_price_converted !== null && r.sale_price_converted >= filters.price_min);
         if (filters.price_max !== null) rows = rows.filter(r => r.sale_price_converted !== null && r.sale_price_converted <= filters.price_max);
 
+        const summary = ReportService.__summarize(rows, excludedByPriceNoRate, rateFor);
+
+        // Расходы галереи: в валюту отчёта по его курсам; без курса — в итог не входят
+        const expenses = (dto.expenses || []).map(e => {
+            const rate = rateFor(e.currency);
+            return { ...e, rate, amount_converted: rate === null ? null : round2(e.amount * rate) };
+        });
+        const expensesMissing = new Map();
+        for (const e of expenses) {
+            if (e.amount_converted === null) expensesMissing.set(e.currency, (expensesMissing.get(e.currency) || 0) + 1);
+        }
+        summary.expenses_count = expenses.length;
+        summary.expenses_total = round2(expenses.reduce((acc, e) => acc + (e.amount_converted || 0), 0));
+        summary.expenses_missing_rates = [...expensesMissing.entries()].map(([currency, count]) => ({ currency, count }));
+        // доход галереи = комиссия − расходы (сумма художникам не меняется)
+        summary.gallery_after_expenses = round2(summary.commission_total - summary.expenses_total);
+
         return {
             report: dto,
             currencies_in_data: currenciesInData,
             rows,
-            summary: ReportService.__summarize(rows, excludedByPriceNoRate, rateFor),
+            expenses,
+            summary,
         };
+    }
+
+    /**
+     * Проданные работы для выбора в отчёт «выбранные работы» — те же
+     * продажи, что видны в отчётах (права галереи), с полями для фильтров.
+     */
+    static async soldWorks(actorUser) {
+        const rows = await ReportService.__querySales(ReportService.__normalizeFilters({}), actorUser);
+        // У тиража несколько продаж одной работы — в списке одна строка на
+        // работу (данные последней продажи; сумма — по всем, если валюта одна).
+        // В отчёт «выбранные работы» попадут все продажи выбранной работы.
+        const byArt = new Map();
+        for (const r of rows) {
+            const agg = byArt.get(r.art_id);
+            if (!agg) {
+                byArt.set(r.art_id, { row: r, sales_count: 1, quantity: r.quantity ?? 1, total: toNum(r.sale_price), currencies: new Set([r.currency]), all_paid: !!r.artist_paid });
+                continue;
+            }
+            agg.sales_count += 1;
+            agg.quantity += r.quantity ?? 1;
+            agg.total = (agg.total ?? 0) + (toNum(r.sale_price) ?? 0);
+            agg.currencies.add(r.currency);
+            agg.all_paid = agg.all_paid && !!r.artist_paid;
+        }
+        return [...byArt.values()].map(({ row: r, sales_count, quantity, total, currencies, all_paid }) => ({
+            id: r.art_id,
+            sale_id: r.id,
+            name: r.art_name,
+            year: r.art_year ?? null,
+            technique: r.art_technique ?? null,
+            size: r.art_size ?? null,
+            avatar: r.f_id ? { id: r.f_id, ext: r.f_ext, url: `${getFileBaseUrl()}/${r.f_id}.${r.f_ext}`, thumb_url: thumbUrl(r.f_id, r.f_ext) } : null,
+            artist: r.artist_id ? { id: r.artist_id, name: r.artist_name } : null,
+            seria: r.seria_id ? { id: r.seria_id, name: r.seria_name } : null,
+            media: r.media_id ? { id: r.media_id, name: r.media_name } : null,
+            sale_date: r.sale_date,
+            sale_price: currencies.size === 1 ? Math.round(total * 100) / 100 : toNum(r.sale_price),
+            currency: r.currency,
+            sales_count,
+            quantity,
+            contact: r.contact_id ? { id: r.contact_id, name: r.contact_name } : null,
+            sold_by: r.sold_by ? { id: r.sold_by, name: r.sold_by_name, surname: r.sold_by_surname } : null,
+            artist_paid: all_paid,
+        }));
     }
 
     static __summarize(rows, excludedNoRate, rateFor) {

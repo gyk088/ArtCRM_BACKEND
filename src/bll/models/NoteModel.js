@@ -14,6 +14,7 @@ export default class NoteModel extends PgObject {
         required: true
       },
       artist_id: {},
+      task_id: {},
       content: {},
       updated_by: {},
       ctime: {

@@ -87,9 +87,10 @@ export default class ArtistService {
         `, [scope])).rows;
 
         const works = (await PgObject.query(`
-            SELECT ao.artist, count(*)::int AS works, count(s.id)::int AS sold
+            -- продана — есть хотя бы одна продажа (у тиража их может быть несколько)
+            SELECT ao.artist, count(*)::int AS works,
+                count(*) FILTER (WHERE EXISTS (SELECT 1 FROM my_sale s WHERE s.art_id = ao.id))::int AS sold
             FROM my_art_object ao
-            LEFT JOIN my_sale s ON s.art_id = ao.id
             WHERE ao.user_id = ANY($1::uuid[]) AND ao.artist IS NOT NULL
             GROUP BY ao.artist
         `, [scope])).rows;
@@ -169,14 +170,18 @@ export default class ArtistService {
             SELECT ao.id, ao.name, ao.year, ao.technique, ao.size, ao.price, ao.currency, ao.ctime,
                 st.name AS status_name, st.color AS status_color,
                 se.name AS seria_name, m.name AS media_name,
-                f.id AS f_id, f.ext AS f_ext,
-                s.id AS sale_id, s.sale_date
+                f.id AS f_id, f.ext AS f_ext, ao.quantity, ao.edition,
+                s.id AS sale_id, s.sale_date,
+                (SELECT COALESCE(SUM(quantity), 0)::int FROM my_sale WHERE art_id = ao.id) AS sold_qty
             FROM my_art_object ao
             LEFT JOIN my_status st ON st.id = ao.status
             LEFT JOIN my_seria se ON se.id = ao.seria
             LEFT JOIN my_media m ON m.id = ao.media
             LEFT JOIN my_file f ON f.id = ao.avatar_id
-            LEFT JOIN my_sale s ON s.art_id = ao.id
+            -- последняя продажа (у тиража их может быть несколько)
+            LEFT JOIN LATERAL (
+                SELECT id, sale_date FROM my_sale WHERE art_id = ao.id ORDER BY sale_date DESC, ctime DESC LIMIT 1
+            ) s ON true
             WHERE ao.user_id = ANY($1::uuid[]) AND ao.artist = $2
             ORDER BY ao.ctime DESC
         `, [scope, artistId])).rows.map(r => ({
@@ -191,8 +196,13 @@ export default class ArtistService {
             seria: r.seria_name,
             media: r.media_name,
             avatar: fileDto(r.f_id, r.f_ext),
-            sold: !!r.sale_id,
+            // продана — проданы все экземпляры (у тиража может остаться часть)
+            sold: r.sold_qty >= (r.quantity ?? 1),
             sale_date: r.sale_date ?? null,
+            edition: r.edition ?? null,
+            quantity: r.quantity ?? null,
+            sold_count: r.sold_qty,
+            available: Math.max((r.quantity ?? 1) - r.sold_qty, 0),
             ctime: r.ctime,
         }));
 
@@ -211,6 +221,7 @@ export default class ArtistService {
                 art: { id: r.art_id, name: r.art_name, avatar: fileDto(r.f_id, r.f_ext) },
                 sale_date: r.sale_date,
                 currency: r.currency,
+                quantity: r.quantity ?? 1,
                 list_price: listPrice,
                 sale_price: salePrice,
                 discount_type: r.discount_type ?? null,

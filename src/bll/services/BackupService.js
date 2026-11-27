@@ -141,8 +141,10 @@ async function collectData(userIds) {
     d.my_exhibition_photo = await q('SELECT * FROM my_exhibition_photo WHERE exhibition_id = ANY($1) ORDER BY exhibition_id, order_num', [exhibitionIds]);
     d.my_link_artist = await q('SELECT * FROM my_link_artist WHERE link_id = ANY($1)', [linkIds]);
     d.my_report_commission = await q('SELECT * FROM my_report_commission WHERE report_id = ANY($1)', [reportIds]);
+    d.my_report_expense = await q('SELECT * FROM my_report_expense WHERE report_id = ANY($1) ORDER BY report_id, order_num', [reportIds]);
     d.my_report_rate = await q('SELECT * FROM my_report_rate WHERE report_id = ANY($1)', [reportIds]);
     d.my_task = await q('SELECT * FROM my_task WHERE board_id = ANY($1) OR user_id = ANY($2) ORDER BY board_id, order_num', [boardIds, userIds]);
+    d.my_task_file = await q('SELECT * FROM my_task_file WHERE task_id = ANY($1)', [pick(d.my_task)]);
     d.my_task_board_status = await q('SELECT * FROM my_task_board_status WHERE board_id = ANY($1)', [boardIds]);
     for (const t of ['my_block_text', 'my_block_table', 'my_block_images', 'my_block_links']) {
         d[t] = await q(`SELECT * FROM ${t} WHERE workspace_id = ANY($1) ORDER BY workspace_id, column_num, order_num`, [workspaceIds]);
@@ -254,6 +256,7 @@ async function buildXlsx(d, meta) {
         ['Название', 'name', 30], ['Художник', 'artist', 24], ['Техника', 'technique', 22], ['Размер', 'size', 14],
         ['Год', 'year', 8], ['Медиа', 'media', 16], ['Серия', 'seria', 18], ['Статус', 'status', 18],
         ['Локация', 'location', 18], ['Цена', 'price', 12, '#,##0.00'], ['Валюта', 'currency', 8], ['Теги', 'tags', 22],
+        ['Тираж', 'edition', 14], ['Экземпляров', 'quantity', 10],
         ['Описание', 'description', 40], ['Обложка', 'avatar', 26], ['Доп. изображения', 'images', 30],
         ['Продана', 'sold', 12, 'dd.mm.yyyy'], ['Создана', 'ctime', 16, 'dd.mm.yyyy hh:mm'], ['Изменена', 'utime', 16, 'dd.mm.yyyy hh:mm'],
         ...ownerCol, ['ID', 'id', 38],
@@ -261,6 +264,7 @@ async function buildXlsx(d, meta) {
         name: a.name, artist: artists.get(a.artist)?.name, technique: a.technique, size: a.size, year: num(a.year),
         media: media.get(a.media)?.name, seria: series.get(a.seria)?.name, status: statuses.get(a.status)?.name,
         location: locations.get(a.location)?.name, price: num(a.price), currency: a.currency,
+        edition: a.edition || '', quantity: num(a.quantity),
         tags: (tagsByArt.get(a.id) || []).map(t => tags.get(t.tag_id)?.name).filter(Boolean).join(', '),
         description: a.description, avatar: fileName(a.avatar_id),
         images: (imagesByArt.get(a.id) || []).map(i => fileName(i.file_id)).filter(Boolean).join(', '),
@@ -293,13 +297,13 @@ async function buildXlsx(d, meta) {
     })));
 
     addSheet(wb, 'Продажи', [
-        ['Дата', 'date', 12, 'dd.mm.yyyy'], ['Работа', 'art', 30], ['Художник', 'artist', 24],
+        ['Дата', 'date', 12, 'dd.mm.yyyy'], ['Работа', 'art', 30], ['Художник', 'artist', 24], ['Экз.', 'qty', 6],
         ['Цена по прайсу', 'list', 14, '#,##0.00'], ['Цена продажи', 'price', 14, '#,##0.00'], ['Валюта', 'currency', 8],
         ['Скидка', 'discount', 12], ['Комиссия, %', 'commission', 12], ['Покупатель', 'buyer', 24],
         ['Продал', 'soldBy', 20], ['Художнику выплачено', 'paid', 12], ['Комментарий', 'comment', 36], ['ID', 'id', 38],
     ], d.my_sale.map(s => ({
         date: s.sale_date ? new Date(`${s.sale_date}T00:00:00Z`) : '', art: artName(s.art_id),
-        artist: artists.get(arts.get(s.art_id)?.artist)?.name, list: num(s.list_price), price: num(s.sale_price),
+        artist: artists.get(arts.get(s.art_id)?.artist)?.name, qty: num(s.quantity ?? 1), list: num(s.list_price), price: num(s.sale_price),
         currency: s.currency,
         discount: s.discount_type && s.discount_value != null ? `${Number(s.discount_value)}${s.discount_type === 'pct' ? '%' : ` ${s.currency || ''}`.trimEnd()}` : '',
         commission: num(s.commission_pct), buyer: contacts.get(s.contact_id)?.name, soldBy: personName(users.get(s.sold_by)),

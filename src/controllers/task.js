@@ -29,4 +29,9 @@ export default class TaskController {
     static updateTask = handle((r) => TaskService.updateTask(r.params.id, r.body || {}, r.user));
     static moveTask = handle((r) => TaskService.moveTask(r.params.id, r.body || {}, r.user));
     static deleteTask = handle((r) => TaskService.deleteTask(r.params.id, r.user));
+
+    // Заметки и файлы задачи
+    static attachments = handle((r) => TaskService.attachments(r.params.id, r.user));
+    static attachFile = handle((r) => TaskService.attachFile(r.params.id, r.body?.file_id, r.user));
+    static detachFile = handle((r) => TaskService.detachFile(r.params.id, r.params.fileId, r.user));
 }

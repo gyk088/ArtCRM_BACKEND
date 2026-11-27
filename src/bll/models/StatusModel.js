@@ -8,6 +8,8 @@ export default class MyStatus extends PgObject {
       },
       user_id: {},
       name: {},
+      // статус продажи — ставится работе автоматически при оформлении продажи
+      is_sold: { default: false },
       color: {
         set(color) {
           if (!color) return null;

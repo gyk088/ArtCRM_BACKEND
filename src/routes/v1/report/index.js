@@ -6,6 +6,8 @@ export default async function reportRoutes(fastify) {
     fastify.post('/', {preHandler: [auth()]}, ReportController.create)
     // Курсы-подсказка из последнего отчёта (?currency=BYN&exclude=<reportId>)
     fastify.get('/suggested-rates', {preHandler: [auth()]}, ReportController.suggestedRates)
+    // проданные работы — для выбора в отчёт «выбранные работы»
+    fastify.get('/sold-works', {preHandler: [auth()]}, ReportController.soldWorks)
     fastify.get('/:id', {preHandler: [auth()]}, ReportController.get)
     fastify.put('/:id', {preHandler: [auth()]}, ReportController.update)
     fastify.delete('/:id', {preHandler: [auth()]}, ReportController.remove)
