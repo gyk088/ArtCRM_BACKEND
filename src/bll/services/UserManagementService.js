@@ -1,3 +1,4 @@
+import { PgObject } from 'pgobject';
 import UserModel from '../models/UserModel.js';
 import SessionModel from '../models/SessionModel.js';
 import AuditLogModel from '../models/AuditLogModel.js';
@@ -59,8 +60,9 @@ export default class UserManagementService {
     const actor = toActor(actorUser);
     const role = data.role;
 
-    if (!MANAGED_ROLES.includes(role)) {
-      throw new Error(`Invalid role: must be one of ${MANAGED_ROLES.join(', ')}`);
+    // коллекционера создаёт только Super Admin (canCreateUser), в галерею он не входит
+    if (!MANAGED_ROLES.includes(role) && role !== ROLES.COLLECTOR) {
+      throw new Error(`Invalid role: must be one of ${[...MANAGED_ROLES, ROLES.COLLECTOR].join(', ')}`);
     }
 
     if (!AuthorizationService.canCreateUser(actor, role)) {
@@ -69,7 +71,9 @@ export default class UserManagementService {
 
     let managedByGalleryId = null;
 
-    if (AuthorizationService.isGallery(actor)) {
+    if (role === ROLES.COLLECTOR) {
+      managedByGalleryId = null;
+    } else if (AuthorizationService.isGallery(actor)) {
       managedByGalleryId = actor.id;
     } else if (data.managed_by_gallery_id) {
       const gallery = await UserModel.getUserById(data.managed_by_gallery_id);
@@ -106,6 +110,8 @@ export default class UserManagementService {
 
     await AuditLogModel.log(actor.id, user.f.id, 'user_created', { role, managed_by_gallery_id: managedByGalleryId });
 
+    if (role === ROLES.COLLECTOR) await UserManagementService.createCollectorDefaults(user.f.id);
+
     return user;
   }
 
@@ -138,10 +144,34 @@ export default class UserManagementService {
     return user;
   }
 
+  /**
+   * Статусы работ по умолчанию для коллекционера (вместо галерейных
+   * «В наличии / Резерв / Продана»). Только если своих статусов ещё нет.
+   */
+  static async createCollectorDefaults(userId) {
+    const { rows } = await PgObject.query('SELECT count(*)::int AS n FROM my_status WHERE user_id = $1', [userId]);
+    if (rows[0].n > 0) return;
+    const statuses = [
+      ['В коллекции', '#2e7d4f', false],
+      ['На выставке', '#3b6ea5', false],
+      ['В реставрации', '#d98b2b', false],
+      ['На хранении', '#7c7669', false],
+      ['Продана', '#b5482b', true],
+      ['Подарена', '#8a6d2f', true],
+    ];
+    for (const [name, color, isSold] of statuses) {
+      await PgObject.query('INSERT INTO my_status (user_id, name, color, is_sold) VALUES ($1, $2, $3, $4)', [userId, name, color, isSold]);
+    }
+  }
+
   static async changeRole(actorUser, targetUserId, newRole) {
     const actor = toActor(actorUser);
     const targetUser = await UserModel.getUserById(targetUserId);
     if (!targetUser) throw new Error('User not found');
+    // коллекционер не входит в галерею (my_user_gallery_scope_check)
+    if (newRole === ROLES.COLLECTOR && targetUser.f.managed_by_gallery_id) {
+      throw new Error('Сначала уберите пользователя из галереи — коллекционер в галерею не входит');
+    }
 
     const target = toTarget(targetUser);
 
@@ -156,6 +186,9 @@ export default class UserManagementService {
     const oldRole = targetUser.f.role;
     targetUser.f.role = newRole;
     await targetUser.save();
+    if (newRole === ROLES.COLLECTOR && oldRole !== ROLES.COLLECTOR) {
+      await UserManagementService.createCollectorDefaults(targetUser.f.id);
+    }
 
     await AuditLogModel.log(actor.id, target.id, 'role_changed', { from: oldRole, to: newRole });
 

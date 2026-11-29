@@ -54,6 +54,9 @@ export default class UserService {
             if (user.f.role === ROLES.MANAGER && user.f.managed_by_gallery_id) {
                 throw Object.assign(new Error('Налоги задаёт галерея'), { statusCode: 403 });
             }
+            if (user.f.role === ROLES.COLLECTOR) {
+                throw Object.assign(new Error('Налоги недоступны для коллекционера'), { statusCode: 403 });
+            }
             if (userData.tax_pct !== undefined) user.f.tax_pct = normalizeTaxPct(userData.tax_pct);
             if (userData.tax_base !== undefined) user.f.tax_base = normalizeTaxBase(userData.tax_base);
             if (user.f.tax_pct !== null && user.f.tax_pct !== undefined && !user.f.tax_base) user.f.tax_base = 'sale';

@@ -1,7 +1,10 @@
 import ReportController from '../../../controllers/report.js'
 import auth from '../../../hooks/preHendler.js';
+import { denyRolesOnRoutes, NO_SALES_ROLES } from '../../../hooks/denyRoles.js';
 
 export default async function reportRoutes(fastify) {
+    // отчёты о продажах — не для коллекционера
+    denyRolesOnRoutes(fastify, NO_SALES_ROLES)
     fastify.get('/', {preHandler: [auth()]}, ReportController.list)
     fastify.post('/', {preHandler: [auth()]}, ReportController.create)
     // Курсы-подсказка из последнего отчёта (?currency=BYN&exclude=<reportId>)

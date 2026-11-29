@@ -1,4 +1,5 @@
 import ArtController from '../../../controllers/art.js'
+import { denyRoles, NO_SALES_ROLES } from '../../../hooks/denyRoles.js';
 import auth from '../../../hooks/preHendler.js'; 
 
 export default async function artRoutes(fastify, _options) {   
@@ -61,9 +62,11 @@ export default async function artRoutes(fastify, _options) {
     fastify.get('/artists', {preHandler: [auth()]}, ArtController.getAllArtists);
     fastify.get('/artists/user/:userId', {preHandler: [auth()]}, ArtController.getArtistByUserId);
     // «Мои художники»: список со сводкой и лимитом, карточка художника
-    fastify.get('/artists/summary', {preHandler: [auth()]}, ArtController.getArtistsSummary);
+    // сводка и обзор художника (продажи, выплаты) — не для коллекционера;
+    // сам список художников ему нужен как справочник
+    fastify.get('/artists/summary', {preHandler: [auth(), denyRoles(NO_SALES_ROLES)]}, ArtController.getArtistsSummary);
     fastify.get('/artists/byline-options', {preHandler: [auth()]}, ArtController.getBylineOptions);
-    fastify.get('/artists/:id/overview', {preHandler: [auth()]}, ArtController.getArtistOverview);
+    fastify.get('/artists/:id/overview', {preHandler: [auth(), denyRoles(NO_SALES_ROLES)]}, ArtController.getArtistOverview);
     fastify.get('/artists/:id', {preHandler: [auth()]}, ArtController.getArtistById);
     fastify.put('/artists', {preHandler: [auth()]}, ArtController.updateArtist);
     fastify.delete('/artists/:id', {preHandler: [auth()]}, ArtController.deleteArtist);
@@ -79,4 +82,7 @@ export default async function artRoutes(fastify, _options) {
     fastify.post('/art-objects/bulk-delete', {preHandler: [auth()]}, ArtController.bulkDeleteArtObjects);
     // Массовое изменение выбранных работ (справочники, теги, цена в %)
     fastify.post('/art-objects/bulk-update', {preHandler: [auth()]}, ArtController.bulkUpdateArtObjects);
+    // Штрихкоды (Code 128): выдать номера AC-000123 и найти работу по коду
+    fastify.post('/art-objects/barcodes', {preHandler: [auth()]}, ArtController.generateBarcodes);
+    fastify.get('/art-objects/by-barcode/:code', {preHandler: [auth()]}, ArtController.getByBarcode);
 }

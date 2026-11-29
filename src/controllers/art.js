@@ -70,6 +70,24 @@ export default class ArtController {
         }
     }
 
+    // POST /api/v1/art/art-objects/barcodes — { ids?: [], missing_only?: true }
+    static async generateBarcodes(request, reply) {
+        try {
+            return await ArtService.generateBarcodes(request.user, { ids: request.body?.ids, missingOnly: !!request.body?.missing_only });
+        } catch (error) {
+            reply.code(error.statusCode || 400).send({ error: error.message });
+        }
+    }
+
+    // GET /api/v1/art/art-objects/by-barcode/:code — работа по штрихкоду
+    static async getByBarcode(request, reply) {
+        try {
+            return await ArtService.getByBarcode(request.params.code, request.user);
+        } catch (error) {
+            reply.code(error.statusCode || 400).send({ error: error.message });
+        }
+    }
+
     static async updateArtObjectPartial(request, reply) {
         try {
             const { id } = request.params;

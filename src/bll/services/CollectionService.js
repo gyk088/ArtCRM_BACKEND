@@ -6,6 +6,7 @@ import CollectionFolderModel from '../models/CollectionFolderModel.js';
 import CollectionViewModel from '../models/CollectionViewModel.js';
 import UserModel from '../models/UserModel.js';
 import AuthorizationService from './AuthorizationService.js';
+import { ROLES } from '../utils/const.js';
 import { sanitizeHtml, toPublicWork } from '../utils/publicSafe.js';
 
 // Краулеры мессенджеров/соцсетей, которые открывают публичную ссылку для
@@ -109,7 +110,10 @@ export default class CollectionService {
             show_seria: data.visibleFields?.seria !== false,
             show_media: data.visibleFields?.media !== false,
             show_location: data.visibleFields?.location !== false,
-            show_price: data.visibleFields?.price !== false,
+            // у коллекционера цена (покупки) по умолчанию не показывается
+            show_price: data.visibleFields?.price !== undefined
+                ? data.visibleFields.price !== false
+                : actorUser.f.role !== ROLES.COLLECTOR,
             show_price_sort: data.visibleFields?.priceSort !== false,
             show_artist_filter: data.visibleFields?.artistFilter !== false,
             imported: !!data.imported,

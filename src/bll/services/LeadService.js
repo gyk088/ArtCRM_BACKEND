@@ -11,6 +11,7 @@ export const PLANS = {
   manager: 'Менеджер — $15/мес (до 50 художников)',
   manager_unlimited: 'Менеджер безлимит — $25/мес',
   gallery: 'Галерея — $30/мес + $15 за менеджера',
+  collector: 'Коллекционер — 1 500 ₽/мес',
 };
 
 // не больше стольких заявок с одного адреса за час (защита от спама)
@@ -25,6 +26,7 @@ export async function planLabels() {
     manager: `Менеджер — ${f(p.manager)}/мес (до ${p.managerLimit} художников)`,
     manager_unlimited: `Менеджер безлимит — ${f(p.managerUnlimited)}/мес`,
     gallery: `Галерея — ${f(p.gallery)}/мес + ${f(p.galleryManager)} за менеджера`,
+    collector: `Коллекционер — ${SettingService.formatPrice(p.collector, p, p.collectorCurrency)}/мес`,
   };
 }
 

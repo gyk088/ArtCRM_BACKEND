@@ -39,6 +39,9 @@ const DEFAULTS = {
     gallery: 30,
     galleryManager: 15,
     galleryManagersDefault: 2,
+    // тариф «Коллекционер» — со своей валютой (остальные — в currency)
+    collector: 1500,
+    collectorCurrency: 'RUB',
   },
   // тексты лендинга: null — тексты из кода фронтенда (src/services/siteTexts.js)
   texts: null,
@@ -118,6 +121,8 @@ const CLEAN = {
     gallery: num(v.gallery, 'Цена «Галерея»'),
     galleryManager: num(v.galleryManager, 'Цена менеджера в галерее'),
     galleryManagersDefault: Math.round(num(v.galleryManagersDefault, 'Менеджеров в калькуляторе', 0, 99)),
+    collector: num(v.collector, 'Цена «Коллекционер»'),
+    collectorCurrency: oneOf(v.collectorCurrency ?? 'RUB', Object.keys(CURRENCIES), 'Валюта тарифа «Коллекционер»'),
   }),
   texts: (v) => {
     const tree = cleanTree(v);
@@ -257,8 +262,10 @@ export default class SettingService {
   }
 
   // === Форматирование цен (для подписей тарифов в заявках) ===
-  static formatPrice(amount, pricing) {
-    const cur = CURRENCIES[pricing.currency] || CURRENCIES.USD;
+  static formatPrice(amount, pricing, currency = pricing.currency) {
+    const cur = CURRENCIES[currency] || CURRENCIES.USD;
+    // другая валюта, чем основная (тариф «Коллекционер»): знак — как принято для неё
+    if (currency !== pricing.currency) pricing = { ...pricing, symbolPosition: ['RUB', 'BYN', 'KZT'].includes(currency) ? 'after' : 'before' };
     // 1 200 ₽, 2,5 € — с разделителем тысяч (неразрывный пробел)
     const n = Number(amount || 0).toLocaleString('ru-RU', { maximumFractionDigits: 2 }).replace(/\s/g, '\u00a0');
     return pricing.symbolPosition === 'after' ? `${n} ${cur.symbol}` : `${cur.symbol}${n}`;

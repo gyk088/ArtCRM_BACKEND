@@ -14,6 +14,7 @@ import historyRoutes from './routes/v1/history/index.js'
 import leadRoutes from './routes/v1/lead/index.js'
 import settingRoutes from './routes/v1/setting/index.js'
 import syncRoutes from './routes/v1/sync/index.js'
+import inventoryRoutes from './routes/v1/inventory/index.js'
 import registerMaintenance from './hooks/maintenance.js'
 import ChangeLogService from './bll/services/ChangeLogService.js'
 import registerOfflineSync from './hooks/offlineSync.js'
@@ -105,6 +106,7 @@ fastify.register(historyRoutes, { prefix: '/api/v1/history' })
 fastify.register(leadRoutes, { prefix: '/api/v1/leads' })
 fastify.register(settingRoutes, { prefix: '/api/v1/settings' })
 fastify.register(syncRoutes, { prefix: '/api/v1/sync' })
+fastify.register(inventoryRoutes, { prefix: '/api/v1/inventories' })
 fastify.register(publicPageRoutes)
 
 // Режим обслуживания («Настройки сайта») — до всех остальных обработчиков

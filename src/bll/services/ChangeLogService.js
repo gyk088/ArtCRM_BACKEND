@@ -327,7 +327,8 @@ export default class ChangeLogService {
      */
     static async journal(actorUser, filters = {}) {
         const role = actorUser.f.role;
-        if (![ROLES.GALLERY, ROLES.SUPER_ADMIN].includes(role)) throw new Error('Forbidden');
+        // коллекционер — свой журнал (sharingScopeUserIds — только он сам)
+        if (![ROLES.GALLERY, ROLES.SUPER_ADMIN, ROLES.COLLECTOR].includes(role)) throw new Error('Forbidden');
         const params = [];
         const add = (v) => { params.push(v); return `$${params.length}`; };
         const where = [];

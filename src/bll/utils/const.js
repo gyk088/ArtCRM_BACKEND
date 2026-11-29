@@ -2,7 +2,10 @@ export const ROLES = {
     SUPER_ADMIN: 'super_admin',
     GALLERY: 'gallery',
     MANAGER: 'manager',
-    ARTIST: 'artist'
+    ARTIST: 'artist',
+    // Коллекционер: частная коллекция — без продаж, отчётов, «Моих художников»
+    // и налогов (см. hooks/denyRoles.js). Создаёт только Super Admin; в галереи не входит.
+    COLLECTOR: 'collector'
 }
 
 // Роли, которые Super Admin/Gallery могут назначать управляемым пользователям

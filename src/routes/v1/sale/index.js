@@ -1,7 +1,10 @@
 import SaleController from '../../../controllers/sale.js'
 import auth from '../../../hooks/preHendler.js';
+import { denyRolesOnRoutes, NO_SALES_ROLES } from '../../../hooks/denyRoles.js';
 
 export default async function saleRoutes(fastify) {
+    // продажи — не для коллекционера
+    denyRolesOnRoutes(fastify, NO_SALES_ROLES)
     // Продажа конкретной работы (null, если не продана)
     fastify.get('/art/:artId', {preHandler: [auth()]}, SaleController.getByArtId)
     // Все продажи работы + экземпляры: сколько всего, продано, осталось (тираж)

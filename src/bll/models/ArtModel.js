@@ -70,6 +70,18 @@ export default class MyArtObject extends PgObject {
           return value || null;
         }
       },
+      // штрихкод / инвентарный номер (Code 128): печатные ASCII, до 40 символов;
+      // уникальность в пределах галереи проверяет ArtService
+      barcode: {
+        set(barcode) {
+          if (barcode === undefined || barcode === null) return null;
+          const value = String(barcode).trim();
+          if (!value) return null;
+          if (value.length > 40) throw Object.assign(new Error('Штрихкод — не длиннее 40 символов'), { statusCode: 400 });
+          if (!/^[\x20-\x7E]+$/.test(value)) throw Object.assign(new Error('Штрихкод — только латиница, цифры и знаки (Code 128)'), { statusCode: 400 });
+          return value;
+        }
+      },
       // экземпляров на продажу; null — уникальная работа (1 экземпляр)
       quantity: {
         set(quantity) {

@@ -118,6 +118,7 @@ export default class ArtService {
             ctime: new Date(),
             utime: new Date()
         });
+        if (artObject.f.barcode) await ArtService.__assertBarcodeFree(artObject.f.barcode, actorUser, null);
 
         await artObject.save();
 
@@ -178,6 +179,97 @@ export default class ArtService {
         return MyArtObject.getByFilters(filters || {}, actorUser.f.id, scope);
     }
 
+    // ===================== Штрихкоды (Code 128) =====================
+    // Уникальны в пределах «пула» (галерея + её менеджеры, иначе сам
+    // пользователь), см. install/steps/59.sql.
+
+    /** Ключ пула для счётчика номеров: id галереи или самого пользователя */
+    static __barcodePoolKey(actorUser) {
+        return AuthorizationService.gallerySharingScope(toPerson(actorUser)) || actorUser.f.id;
+    }
+
+    static async __assertBarcodeFree(barcode, actorUser, exceptArtId) {
+        const scope = await sharingScopeUserIds(actorUser);
+        const { rows } = await PgObject.query(
+            `SELECT id, name FROM my_art_object
+              WHERE user_id = ANY($1::uuid[]) AND lower(barcode) = lower($2) AND ($3::uuid IS NULL OR id <> $3)
+              LIMIT 1`,
+            [scope, barcode, exceptArtId]
+        );
+        if (rows[0]) {
+            throw Object.assign(new Error(`Штрихкод ${barcode} уже у работы «${rows[0].name || 'без названия'}»`), { statusCode: 409 });
+        }
+    }
+
+    /** Следующий свободный номер AC-000123 для пула (атомарно, без гонок) */
+    static async __nextBarcode(actorUser, scope) {
+        const poolKey = ArtService.__barcodePoolKey(actorUser);
+        for (let attempt = 0; attempt < 1000; attempt++) {
+            const { rows } = await PgObject.query(
+                `INSERT INTO my_barcode_counter (scope_id, last) VALUES ($1, 1)
+                 ON CONFLICT (scope_id) DO UPDATE SET last = my_barcode_counter.last + 1
+                 RETURNING last`,
+                [poolKey]
+            );
+            const code = `AC-${String(rows[0].last).padStart(6, '0')}`;
+            // номер могли вписать вручную — тогда берём следующий
+            const taken = await PgObject.query(
+                'SELECT 1 FROM my_art_object WHERE user_id = ANY($1::uuid[]) AND lower(barcode) = lower($2) LIMIT 1',
+                [scope, code]
+            );
+            if (!taken.rows.length) return code;
+        }
+        throw new Error('Не удалось подобрать свободный номер');
+    }
+
+    /**
+     * Выдать штрихкоды работам без кода: выбранным (ids) или всем в пуле
+     * (missing_only). Работы, у которых код уже есть, не трогаем.
+     * @return {{ codes: Object<string,string> }} id работы → номер
+     */
+    static async generateBarcodes(actorUser, { ids, missingOnly } = {}) {
+        const scope = await sharingScopeUserIds(actorUser);
+        let rows;
+        if (Array.isArray(ids) && ids.length) {
+            const uniq = [...new Set(ids.map(String))].filter(id => /^[0-9a-f-]{36}$/i.test(id));
+            if (uniq.length > 5000) throw Object.assign(new Error('Слишком много работ (не больше 5000)'), { statusCode: 400 });
+            ({ rows } = await PgObject.query(
+                `SELECT id FROM my_art_object WHERE id = ANY($1::uuid[]) AND user_id = ANY($2::uuid[]) AND barcode IS NULL ORDER BY ctime, id`,
+                [uniq, scope]
+            ));
+        } else if (missingOnly) {
+            ({ rows } = await PgObject.query(
+                `SELECT id FROM my_art_object WHERE user_id = ANY($1::uuid[]) AND barcode IS NULL ORDER BY ctime, id`,
+                [scope]
+            ));
+        } else {
+            throw Object.assign(new Error('Укажите работы (ids) или missing_only'), { statusCode: 400 });
+        }
+        const codes = {};
+        for (const { id } of rows) {
+            const code = await ArtService.__nextBarcode(actorUser, scope);
+            await PgObject.query(
+                'UPDATE my_art_object SET barcode = $2, updated_by = $3, utime = now() WHERE id = $1 AND barcode IS NULL',
+                [id, code, actorUser.f.id]
+            );
+            codes[id] = code;
+        }
+        return { codes };
+    }
+
+    /** Работа пула по штрихкоду (без учёта регистра) */
+    static async getByBarcode(code, actorUser) {
+        const value = String(code || '').trim();
+        if (!value) throw Object.assign(new Error('Работа не найдена'), { statusCode: 404 });
+        const scope = await sharingScopeUserIds(actorUser);
+        const { rows } = await PgObject.query(
+            'SELECT id FROM my_art_object WHERE user_id = ANY($1::uuid[]) AND lower(barcode) = lower($2) LIMIT 1',
+            [scope, value]
+        );
+        if (!rows[0]) throw Object.assign(new Error('Работа с таким штрихкодом не найдена'), { statusCode: 404 });
+        return MyArtObject.getByIdWithAvatar(rows[0].id);
+    }
+
     static async updateArtObject(artData, actorUser) {
         const artObject = await MyArtObject.getById(artData.id);
         await ArtService.__assertCanAccessWork(actorUser, artObject);
@@ -198,6 +290,10 @@ export default class ArtService {
         artObject.f.currency = artData.currency !== undefined ? artData.currency : artObject.f.currency;
         artObject.f.year = artData.year !== undefined ? artData.year : artObject.f.year;
         artObject.f.edition = artData.edition !== undefined ? artData.edition : artObject.f.edition;
+        if (artData.barcode !== undefined) {
+            artObject.f.barcode = artData.barcode;
+            if (artObject.f.barcode) await ArtService.__assertBarcodeFree(artObject.f.barcode, actorUser, artObject.f.id);
+        }
         const quantityChanged = artData.quantity !== undefined && (artData.quantity || null) !== (artObject.f.quantity ?? null);
         if (artData.quantity !== undefined) artObject.f.quantity = artData.quantity;
         if (quantityChanged) await ArtService.__assertQuantityCoversSales(artObject);
@@ -1041,6 +1137,9 @@ export default class ArtService {
             }
         });
 
+        if (updates.barcode !== undefined && artObject.f.barcode) {
+            await ArtService.__assertBarcodeFree(artObject.f.barcode, actorUser, artObject.f.id);
+        }
         const quantityChanged = updates.quantity !== undefined;
         if (quantityChanged) await ArtService.__assertQuantityCoversSales(artObject);
         artObject.f.updated_by = actorUser.f.id;
