@@ -326,14 +326,19 @@ export default class AuthService {
    * @return {{ user: UserModel, impersonatedBy: string|null }|null}
    * @static
   */
-  static async loginByToken(token, ip, user_agent, fcm_token) {
+  static async loginByToken(token, ip, user_agent, fcm_token, { touch = true } = {}) {
     const session = await SessionModel.getSessionByToken(token);
     if (!session) return null;
-    session.f.ip = ip;
-    session.f.fcm_token = fcm_token;
-    session.f.user_agent = user_agent;
-    session.f.utime = new Date();
-    await session.save();
+    // touch: false — частые служебные запросы (проверка версий /sync/state)
+    // не обновляют сессию: без записи в базу на каждый запрос. «Последняя
+    // активность» в сессиях обновляется обычными запросами.
+    if (touch) {
+      session.f.ip = ip;
+      session.f.fcm_token = fcm_token;
+      session.f.user_agent = user_agent;
+      session.f.utime = new Date();
+      await session.save();
+    }
 
     const user = await UserModel.getUserById(session.f.user_id);
     if (!user || user.f.active === false) return null;

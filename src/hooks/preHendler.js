@@ -1,6 +1,8 @@
 import AuthService from '../bll/services/AuthService.js';
 
-export default function auth (rolesArray) {
+// options.touchSession: false — не обновлять сессию (IP, время) на этом
+// запросе: для частых служебных запросов вроде проверки версий /sync/state
+export default function auth (rolesArray, { touchSession = true } = {}) {
   return async function(request, reply) {
     try {
       const token = request.headers?.authorization?.replace('Bearer ', '');
@@ -12,7 +14,8 @@ export default function auth (rolesArray) {
         token,
         request.ip,
         request.headers['user-agent'],
-        request.headers['x-fcm']
+        request.headers['x-fcm'],
+        { touch: touchSession }
       );
 
       if (!result) {
