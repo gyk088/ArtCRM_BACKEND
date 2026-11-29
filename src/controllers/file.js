@@ -24,6 +24,14 @@ export default class FileController {
         }
     }
 
+    static async offlineSizes(request, reply) {
+        try {
+            return await FileService.offlineSizes(request.body?.ids);
+        } catch (error) {
+            return reply.code(400).send({ error: error.message })
+        }
+    }
+
     static async copyFile(request, reply) {
         try {
             const file = await FileService.copyFile(request.params.fileId, request.user);

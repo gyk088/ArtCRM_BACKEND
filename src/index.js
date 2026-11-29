@@ -11,7 +11,12 @@ import adminRoutes from './routes/v1/admin/index.js'
 import publicPageRoutes from './routes/public/index.js'
 import portfolioRoutes from './routes/v1/portfolio/index.js'
 import historyRoutes from './routes/v1/history/index.js'
+import leadRoutes from './routes/v1/lead/index.js'
+import settingRoutes from './routes/v1/setting/index.js'
+import syncRoutes from './routes/v1/sync/index.js'
+import registerMaintenance from './hooks/maintenance.js'
 import ChangeLogService from './bll/services/ChangeLogService.js'
+import registerOfflineSync from './hooks/offlineSync.js'
 import textDocumentRoutes from './routes/v1/textDocument/index.js'
 import saleRoutes from './routes/v1/sale/index.js'
 import reportRoutes from './routes/v1/report/index.js'
@@ -55,7 +60,8 @@ await fastify.register(cors, {
   origin: true, // Разрешить все источники (для разработки)
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   // имя скачиваемого файла (бекап, отчёт) — чтобы фронтенд мог его прочитать
-  exposedHeaders: ['Content-Disposition'],
+  // x-maintenance — режим обслуживания (hooks/maintenance.js)
+  exposedHeaders: ['Content-Disposition', 'x-maintenance'],
 })
 
 // регистрируем static
@@ -96,7 +102,17 @@ fastify.register(notificationRoutes, { prefix: '/api/v1/notifications' })
 fastify.register(backupRoutes, { prefix: '/api/v1/backup' })
 fastify.register(portfolioRoutes, { prefix: '/api/v1/portfolios' })
 fastify.register(historyRoutes, { prefix: '/api/v1/history' })
+fastify.register(leadRoutes, { prefix: '/api/v1/leads' })
+fastify.register(settingRoutes, { prefix: '/api/v1/settings' })
+fastify.register(syncRoutes, { prefix: '/api/v1/sync' })
 fastify.register(publicPageRoutes)
+
+// Режим обслуживания («Настройки сайта») — до всех остальных обработчиков
+registerMaintenance(fastify)
+
+// Синхронизация изменений, сделанных без интернета (повторы, конфликты) —
+// раньше истории изменений: повторно присланное изменение не попадёт в историю дважды
+registerOfflineSync(fastify)
 
 // История изменений («кто и когда») — см. ChangeLogService
 ChangeLogService.register(fastify)

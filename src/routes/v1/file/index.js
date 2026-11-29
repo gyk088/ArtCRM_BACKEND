@@ -5,6 +5,8 @@ import auth from '../../../hooks/preHendler.js';
 export default async function fileRoutes(fastify) {
   fastify.post('/upload', {preHandler: [auth()]}, FileController.upload)
   fastify.get('/storage', {preHandler: [auth()]}, FileController.getStorageInfo)
+  // размеры файлов для загрузки на устройство (синхронизация без интернета)
+  fastify.post('/sizes', {preHandler: [auth()]}, FileController.offlineSizes)
   fastify.post('/:fileId/copy', {preHandler: [auth()]}, FileController.copyFile)
   fastify.get('/:fileId', FileController.getFile)
   fastify.put('/:fileId', {preHandler: [auth()]}, FileController.updateFile)

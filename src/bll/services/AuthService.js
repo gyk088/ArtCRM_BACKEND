@@ -1,6 +1,7 @@
 import UserModel from '../models/UserModel.js'
 import SessionModel from '../models/SessionModel.js';
 import QuotaService from './QuotaService.js';
+import SettingService from './SettingService.js';
 import { getRandomInt, validateEmail } from '../utils/helpers.js'
 import Mailer from '../utils/Mailer.js'
 import bcrypt from 'bcrypt';
@@ -52,6 +53,12 @@ export default class AuthService {
    * @static
   */
   static async register(userData, ip, user_agent) {
+    // «Настройки сайта» → «Регистрация»: open — все; invite — только по
+    // пригласительной ссылке галереи; closed — новые аккаунты не создаются
+    const reg = await SettingService.get('registration');
+    if (reg.mode === 'invite') throw new Error('Регистрация только по приглашению галереи. Попросите у галереи пригласительную ссылку.');
+    if (reg.mode === 'closed') throw new Error('Регистрация новых аккаунтов временно закрыта.');
+
     const email = userData.email?.toLowerCase();
 
     if (!email || !validateEmail(email)) throw new Error('email is invalid');
@@ -60,16 +67,19 @@ export default class AuthService {
     const existingUser = await UserModel.getUserByEmail(email);
     if (existingUser) throw new Error('email is already registered');
 
-    // Публичная само-регистрация: роль жёстко фиксирована как artist и не
-    // читается из userData ни в каком виде — иначе клиент мог бы прислать
-    // role: "super_admin" и получить повышенные права. Без владеющей Галереи —
-    // такой пользователь управляется напрямую Super Admin'ом.
+    // Публичная само-регистрация: роль — только из списка, разрешённого
+    // супер-админом в «Настройках сайта» (artist и/или manager, см.
+    // SELF_REGISTER_ROLES); всё прочее (в том числе role: "super_admin") —
+    // игнорируется, по умолчанию artist. Без владеющей Галереи — такой
+    // пользователь управляется напрямую Super Admin'ом.
+    const allowedRoles = reg.roles?.length ? reg.roles : [ROLES.ARTIST];
+    const role = allowedRoles.includes(userData.role) ? userData.role : allowedRoles[0];
     const user = new UserModel({
       name: userData.name,
       surname: userData.surname,
       email,
       password: userData.password,
-      role: ROLES.ARTIST,
+      role,
       managed_by_gallery_id: null
     });
     await user.save();
@@ -103,6 +113,8 @@ export default class AuthService {
    * @static
   */
   static async registerViaInvite(inviteToken, userData, ip, user_agent) {
+    const reg = await SettingService.get('registration');
+    if (reg.mode === 'closed') throw new Error('Регистрация новых аккаунтов временно закрыта.');
     if (!inviteToken) throw new Error('invite token is required');
 
     const email = userData.email?.toLowerCase();
@@ -254,7 +266,10 @@ export default class AuthService {
   */
   static async getSessions(userId) {
     const sessions = await SessionModel.getSessionsByUserId(userId);
-    return sessions;
+    // Входы администратора/галереи «под пользователем» (impersonated_by) —
+    // служебные: клиенту в «Активных сессиях» не показываем, чтобы не
+    // возникало вопросов. Они видны в журнале аудита администратора.
+    return sessions.filter(s => !s.f.impersonated_by);
   }
 
   /**
@@ -269,7 +284,8 @@ export default class AuthService {
     if (!token) throw new Error('token is required');
 
     const session = await SessionModel.getSessionByUserIdAndToken(userId, token);
-    if (!session) throw new Error('Session not found');
+    // служебный вход администратора клиенту не виден — и завершить его нельзя
+    if (!session || session.f.impersonated_by) throw new Error('Session not found');
 
     await session.delete();
     return { success: true, message: 'Session revoked' };
@@ -288,7 +304,9 @@ export default class AuthService {
     let revoked = 0;
 
     for (const session of sessions) {
-      if (session.f.token !== currentToken) {
+      // служебные входы администратора («под пользователем») не трогаем —
+      // клиент их не видит
+      if (session.f.token !== currentToken && !session.f.impersonated_by) {
         await session.delete();
         revoked++;
       }

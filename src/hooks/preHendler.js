@@ -24,13 +24,14 @@ export default function auth (rolesArray) {
       if (rolesArray &&rolesArray?.length && !rolesArray.includes(user.f.role)) {
         // Аутентификация прошла успешно, но роли не хватает для этого роута —
         // это 403 (Forbidden), а не 401 (Unauthorized).
-        reply.code(403).send(new Error(`No access! User: ${user.f.name}, ${user.f.role}`));
-        return;
+        return reply.code(403).send(new Error(`No access! User: ${user.f.name}, ${user.f.role}`));
       }
       request.user = user;
       request.impersonatedBy = impersonatedBy;
     } catch (error) {
-      reply.code(401).send(error);
+      // return reply — Fastify дождётся отправки ответа и не пойдёт дальше в
+      // маршрут (без return это держалось только на порядке микрозадач)
+      return reply.code(401).send(error);
     }
   }
 }

@@ -1,6 +1,8 @@
 import UserManagementController from '../../../controllers/userManagement.js'
 import auth from '../../../hooks/preHendler.js';
 import { ROLES } from '../../../bll/utils/const.js';
+import LeadController from '../../../controllers/lead.js'
+import SettingController from '../../../controllers/setting.js'
 
 export default async function adminRoutes(fastify, _options) {
     // Список управляемых пользователей — Super Admin видит всех, Gallery — только своих
@@ -48,4 +50,15 @@ export default async function adminRoutes(fastify, _options) {
     // авторизованному запросу с активной сессией имперсонации (проверяется
     // внутри сервиса по session.impersonated_by, а не по роли).
     fastify.post('/impersonate/stop', {preHandler: [auth()]}, UserManagementController.stopImpersonation)
+
+    // Заявки с лендинга (форма обратной связи) — только Super Admin
+    fastify.get('/leads', {preHandler: [auth([ROLES.SUPER_ADMIN])]}, LeadController.list)
+    fastify.patch('/leads/:id', {preHandler: [auth([ROLES.SUPER_ADMIN])]}, LeadController.setHandled)
+
+    // Настройки сайта (лендинг, регистрация, обслуживание, объявление,
+    // уведомления о заявках) — только Super Admin, см. SettingService
+    fastify.get('/settings', {preHandler: [auth([ROLES.SUPER_ADMIN])]}, SettingController.all)
+    fastify.put('/settings', {preHandler: [auth([ROLES.SUPER_ADMIN])], bodyLimit: 256 * 1024}, SettingController.update)
+    fastify.post('/settings/test-email', {preHandler: [auth([ROLES.SUPER_ADMIN])]}, SettingController.testEmail)
+    fastify.post('/settings/test-telegram', {preHandler: [auth([ROLES.SUPER_ADMIN])]}, SettingController.testTelegram)
 }

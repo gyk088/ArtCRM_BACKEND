@@ -6,7 +6,7 @@ import { pipeline } from 'stream'
 import { fileExt, cutStr } from '../utils/helpers.js';
 import { sharingScopeUserIds } from '../utils/userAccess.js';
 import ArtService from './ArtService.js';
-import { makeThumb, removeThumb } from '../utils/thumbs.js';
+import { makeThumb, removeThumb, isThumbable, thumbPath } from '../utils/thumbs.js';
 
 const pump = util.promisify(pipeline)
 
@@ -185,6 +185,33 @@ export default class FileService {
    * @return {object} { used, limit, remaining }
    * @static
   */
+  /**
+   * Размеры файлов для загрузки на устройство (синхронизация PWA): фронтенд
+   * перед скачиванием картинок показывает, сколько займут миниатюры и
+   * оригиналы. Отдаём только размеры — без имён и ссылок.
+   *
+   * @param {string[]} ids - id файлов (до 20000)
+   * @return {{files: Array<{id: string, size: number|null, thumb_size: number|null}>}}
+   * @static
+  */
+  static async offlineSizes(ids) {
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const list = [...new Set((Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string' && UUID.test(x)))].slice(0, 20000);
+    if (!list.length) return { files: [] };
+    const { rows } = await FileModel.query('SELECT id, ext, size FROM my_file WHERE id = ANY($1::uuid[])', [list]);
+    const files = rows.map((r) => ({ id: r.id, ext: r.ext, size: r.size ?? null, thumb_size: null }));
+    // размер превью — по файлу на диске (в базе не хранится)
+    const BATCH = 50;
+    for (let i = 0; i < files.length; i += BATCH) {
+      await Promise.all(files.slice(i, i + BATCH).map(async (f) => {
+        if (!isThumbable(f.ext)) return;
+        const st = await fs.promises.stat(thumbPath(f.id)).catch(() => null);
+        if (st) f.thumb_size = st.size;
+      }));
+    }
+    return { files: files.map(({ id, size, thumb_size }) => ({ id, size, thumb_size })) };
+  }
+
   static async getStorageInfo(user) {
     const used = await FileModel.getTotalSizeByUserId(user.f.id);
     const limit = user.f.storage_limit_bytes ?? FileService.DEFAULT_STORAGE_LIMIT_BYTES;

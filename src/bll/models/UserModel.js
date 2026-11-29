@@ -42,6 +42,9 @@ export default class UserModel extends PgObject {
       reset_token: {},
       reset_token_expires: {},
       certificate_header_text: {},
+      // Налоги в отчётах о продажах («Профиль» → «Налоги»), см. utils/tax.js
+      tax_pct: {},
+      tax_base: {},
       // Владеющая Галерея (только для role IN ('manager','artist')) — см. CHECK
       // my_user_gallery_scope_check. NULL означает "управляется напрямую Super Admin'ом".
       managed_by_gallery_id: {},

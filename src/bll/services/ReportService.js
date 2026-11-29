@@ -5,6 +5,8 @@ import AuthorizationService from './AuthorizationService.js';
 import { toPerson } from '../utils/userAccess.js';
 import { CURRENCIES, getFileBaseUrl } from '../utils/const.js';
 import { thumbUrl } from '../utils/thumbs.js';
+import { normalizeTaxPct, normalizeTaxBase, taxHolderId } from '../utils/tax.js';
+import { ROLES } from '../utils/const.js';
 
 // sales — продажи по фильтрам; manual — только выбранные вручную работы
 // (проданные; список — filters.works)
@@ -321,7 +323,7 @@ export default class ReportService {
 
     // ============= CRUD =============
 
-    static toDto(report, rates, owner = null, commissionOverrides = {}, expenses = []) {
+    static toDto(report, rates, owner = null, commissionOverrides = {}, expenses = [], taxProfile = null) {
         return {
             id: report.f.id,
             user_id: report.f.user_id,
@@ -336,6 +338,10 @@ export default class ReportService {
             commission_overrides: commissionOverrides,
             // общие расходы галереи в этом отчёте
             expenses,
+            // налог отчёта (null — не учитывается) и настройки из профиля владельца
+            tax_pct: toNum(report.f.tax_pct),
+            tax_base: report.f.tax_base || null,
+            tax_profile: taxProfile,
             ctime: report.f.ctime,
             utime: report.f.utime,
         };
@@ -344,7 +350,7 @@ export default class ReportService {
     static async list(actorUser) {
         const scope = AuthorizationService.gallerySharingScope(toPerson(actorUser));
         const result = await PgObject.query(`
-            SELECT r.id, r.user_id, r.name, r.type, r.currency, r.filters, r.commission_pct, r.ctime, r.utime,
+            SELECT r.id, r.user_id, r.name, r.type, r.currency, r.filters, r.commission_pct, r.tax_pct, r.tax_base, r.ctime, r.utime,
                 u.name AS owner_name, u.surname AS owner_surname
             FROM my_report r
             LEFT JOIN my_user u ON u.id = r.user_id
@@ -360,6 +366,8 @@ export default class ReportService {
             currency: row.currency,
             filters: row.filters || {},
             commission_pct: toNum(row.commission_pct),
+            tax_pct: toNum(row.tax_pct),
+            tax_base: row.tax_base || null,
             ctime: row.ctime,
             utime: row.utime,
         }));
@@ -376,8 +384,33 @@ export default class ReportService {
             await ReportService.__getRates(report.f.id),
             null,
             await ReportService.__getCommissionOverrides(report.f.id),
-            await ReportService.__getExpenses(report.f.id)
+            await ReportService.__getExpenses(report.f.id),
+            await ReportService.__taxProfile(report.f.user_id)
         );
+    }
+
+    /**
+     * Налоговые настройки из «Профиля» для владельца отчёта: у менеджера
+     * галереи — настройки галереи. { pct, base, owner_role, from_gallery }
+     */
+    static async __taxProfile(userId) {
+        const { rows } = await PgObject.query(`
+            SELECT u.role, u.managed_by_gallery_id, u.tax_pct, u.tax_base,
+                   g.tax_pct AS g_tax_pct, g.tax_base AS g_tax_base
+            FROM my_user u
+            LEFT JOIN my_user g ON g.id = u.managed_by_gallery_id
+            WHERE u.id = $1
+        `, [userId]);
+        const u = rows[0];
+        if (!u) return { pct: null, base: null, owner_role: null, from_gallery: false };
+        const fromGallery = taxHolderId({ id: userId, role: u.role, managed_by_gallery_id: u.managed_by_gallery_id }) !== userId;
+        const pct = toNum(fromGallery ? u.g_tax_pct : u.tax_pct);
+        return {
+            pct,
+            base: pct === null ? null : ((fromGallery ? u.g_tax_base : u.tax_base) || 'sale'),
+            owner_role: u.role,
+            from_gallery: fromGallery,
+        };
     }
 
     /**
@@ -393,6 +426,17 @@ export default class ReportService {
         const name = ReportService.__normalizeName(data?.name);
         const filters = ReportService.__normalizeFilters(data?.filters);
         const commissionPct = ReportService.__normalizeCommission(data?.commission_pct);
+        // Налог: из запроса, иначе — из «Профиля» (у менеджера галереи — галереи).
+        // Копируется в отчёт: смена ставки в профиле старые отчёты не пересчитывает.
+        let taxPct, taxBase;
+        if (data?.tax_pct !== undefined) {
+            taxPct = normalizeTaxPct(data.tax_pct);
+            taxBase = taxPct === null ? null : (normalizeTaxBase(data.tax_base) || 'sale');
+        } else {
+            const profile = await ReportService.__taxProfile(actorUser.f.id);
+            taxPct = profile.pct;
+            taxBase = profile.base;
+        }
         const rates = data?.rates !== undefined
             ? ReportService.__normalizeRates(data.rates, currency)
             : (await ReportService.getSuggestedRates(currency, actorUser)).rates;
@@ -404,6 +448,8 @@ export default class ReportService {
             currency,
             filters,
             commission_pct: commissionPct,
+            tax_pct: taxPct,
+            tax_base: taxBase,
             ctime: new Date(),
             utime: new Date(),
         });
@@ -432,6 +478,9 @@ export default class ReportService {
             : toNum(report.f.commission_pct);
         const overrides = await ReportService.__normalizeCommissionOverrides(data.commission_overrides);
         const expenses = data.expenses !== undefined ? ReportService.__normalizeExpenses(data.expenses) : null;
+        const taxPct = data.tax_pct !== undefined ? normalizeTaxPct(data.tax_pct) : toNum(report.f.tax_pct);
+        const taxBase = taxPct === null ? null
+            : (data.tax_base !== undefined ? normalizeTaxBase(data.tax_base) : report.f.tax_base) || 'sale';
         let rates = null;
         if (data.rates !== undefined) {
             rates = ReportService.__normalizeRates(data.rates, currency);
@@ -444,6 +493,8 @@ export default class ReportService {
         report.f.currency = currency;
         report.f.filters = filters;
         report.f.commission_pct = commissionPct;
+        report.f.tax_pct = taxPct;
+        report.f.tax_base = taxBase;
         report.f.utime = new Date();
         await report.save();
         if (rates !== null) await ReportService.__setRates(report.f.id, rates);
@@ -628,6 +679,30 @@ export default class ReportService {
         summary.expenses_missing_rates = [...expensesMissing.entries()].map(([currency, count]) => ({ currency, count }));
         // доход галереи = комиссия − расходы (сумма художникам не меняется)
         summary.gallery_after_expenses = round2(summary.commission_total - summary.expenses_total);
+
+        // === Налог (ставка и база — в отчёте, см. utils/tax.js) ===
+        // Доход владельца отчёта: у галереи и менеджера — комиссия, у
+        // художника (продаёт свои работы) — вся выручка.
+        const ownerIsArtist = dto.tax_profile?.owner_role === ROLES.ARTIST;
+        const income = ownerIsArtist ? summary.total : summary.commission_total;
+        summary.owner_is_artist = ownerIsArtist;
+        summary.income_total = income;
+        summary.income_after_expenses = round2(income - summary.expenses_total);
+        summary.tax_pct = dto.tax_pct;
+        summary.tax_base = dto.tax_pct === null ? null : (dto.tax_base || 'sale');
+        if (dto.tax_pct === null) {
+            summary.tax_base_amount = null;
+            summary.tax_total = null;
+            summary.income_after_tax = null;
+        } else {
+            const base = summary.tax_base === 'sale' ? summary.total
+                : summary.tax_base === 'commission' ? (ownerIsArtist ? summary.total : summary.commission_total)
+                    : Math.max(summary.income_after_expenses, 0);
+            summary.tax_base_amount = round2(base);
+            summary.tax_total = round2(base * dto.tax_pct / 100);
+            // остаётся владельцу отчёта: доход − расходы − налог
+            summary.income_after_tax = round2(summary.income_after_expenses - summary.tax_total);
+        }
 
         return {
             report: dto,

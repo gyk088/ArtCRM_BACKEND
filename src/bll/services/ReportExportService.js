@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { taxTitle } from '../utils/tax.js';
 import { Buffer } from 'node:buffer';
 import { PgObject } from 'pgobject';
 import ReportService from './ReportService.js';
@@ -154,6 +155,11 @@ export default class ReportExportService {
                 ]);
                 w.font = { color: { argb: 'FFB4441C' }, bold: true };
             }
+        }
+        // Налог (ставка и база — в отчёте, см. utils/tax.js)
+        if (summary.tax_pct !== null && summary.tax_pct !== undefined) {
+            kv(`${taxTitle(summary.tax_pct, summary.tax_base)}, ${cur}`, summary.tax_total, MONEY_FMT);
+            kv(`Остаётся после налога, ${cur}`, summary.income_after_tax, MONEY_FMT).font = { bold: true };
         }
         if (summary.missing_rates.length) {
             const warn = ss.addRow([

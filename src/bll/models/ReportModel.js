@@ -21,6 +21,9 @@ export default class ReportModel extends PgObject {
       filters: {},
       // общая комиссия галереи, % (см. ReportService)
       commission_pct: {},
+      // налог отчёта: ставка % и база (sale/commission/profit), null — без налога
+      tax_pct: {},
+      tax_base: {},
       ctime: {
         default: new Date()
       },

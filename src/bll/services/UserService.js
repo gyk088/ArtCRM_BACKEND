@@ -1,6 +1,7 @@
 import  UserModel from '../models/UserModel.js'
 import { ROLES } from '../utils/const.js'
 import { getRandomPassword } from '../utils/helpers.js'
+import { normalizeTaxPct, normalizeTaxBase } from '../utils/tax.js'
 
 
 export default class UserService {
@@ -46,6 +47,17 @@ export default class UserService {
                 user.f[key] = userData[key];
             }
         });
+
+        // Налоговые настройки («Профиль» → «Налоги») — подставляются в новые
+        // отчёты о продажах. У менеджера галереи налоги задаёт галерея.
+        if (userData.tax_pct !== undefined || userData.tax_base !== undefined) {
+            if (user.f.role === ROLES.MANAGER && user.f.managed_by_gallery_id) {
+                throw Object.assign(new Error('Налоги задаёт галерея'), { statusCode: 403 });
+            }
+            if (userData.tax_pct !== undefined) user.f.tax_pct = normalizeTaxPct(userData.tax_pct);
+            if (userData.tax_base !== undefined) user.f.tax_base = normalizeTaxBase(userData.tax_base);
+            if (user.f.tax_pct !== null && user.f.tax_pct !== undefined && !user.f.tax_base) user.f.tax_base = 'sale';
+        }
 
         await user.save();
         return user;
